@@ -86,7 +86,7 @@ Workflows live in `.github/workflows/`:
 | Workflow | Trigger | Purpose |
 |---|---|---|
 | `smoke.yml` | push to a working branch; a pull request from a fork | The reduced battery, and the gate a pull request needs to board the train. Linux, fast tier, fmt, clippy, README check. Minutes. |
-| `generate.yml` | push to a working branch | Refreshes the README hero card, commits it onto the branch, then dispatches `smoke.yml` for the new head. |
+| `generate.yml` | push to a working branch | Builds `cmd`, renders the README terminal hero from `docs/demo.bat` (`tools/terminal-hero.py`), commits it onto the branch, then dispatches `smoke.yml` for the new head. |
 | `ci.yml` | dispatched by the train on `merge-train`; called by `release.yml` | The full battery. Linux, Windows and macOS, every tier, the Wine oracle. Never on a pull request. |
 | `train.yml` | a finished Smoke or CI run, a `/merge` comment, every 30 minutes | The merge train: batches the eligible pull requests, runs `ci.yml` once on the batch, merges it. |
 | `_build.yml` | called by release/nightly | Shared build/pack step so both paths produce identical artifacts. |

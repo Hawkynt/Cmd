@@ -21,7 +21,7 @@
 > COMMAND.COM that reproduces their parsing quirks, so the `.bat` your build, installer or toolchain
 > ships with simply works — no Wine, no rewrite into shell.
 
-![Cmd](docs/hero.svg)
+![cmd running docs/demo.bat in a Linux terminal: delayed expansion, FOR /L, FOR /F and VER](docs/hero.svg)
 
 ## 🧭 Vision
 

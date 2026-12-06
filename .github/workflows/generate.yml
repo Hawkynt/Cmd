@@ -4,7 +4,8 @@ name: Generate
 # branch, and again on main after every merge-train landing (the train dispatches this; whatever
 # changed comes back as a `generated` pull request). See CONTRIBUTING.md, "The merge train".
 #
-# Cmd has no UI, so it renders the README hero card.
+# Cmd has no window, so its hero is a terminal session: tools/terminal-hero.py runs the freshly
+# built binary on docs/demo.bat and renders what it prints.
 on:
   push:
     branches-ignore: [main, merge-train]
@@ -22,14 +23,15 @@ concurrency:
 jobs:
   hero:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-      - uses: Hawkynt/RepositoryTemplate/repo-hero@v1
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release -p cmd
+      # The hero is a terminal session of the real binary running docs/demo.bat, never drawn by hand.
+      - run: python3 tools/terminal-hero.py --cmd target/release/cmd --script docs/demo.bat --out docs/hero.svg
       - uses: Hawkynt/RepositoryTemplate/commit-generated-file@v1
         with:
           file: docs/hero.svg
-          message: '* docs: regenerate the README hero card'
+          message: '* docs: regenerate the README terminal hero'

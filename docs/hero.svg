@@ -1,27 +1,30 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="400" viewBox="0 0 1200 400" role="img" aria-label="Cmd: Run Windows batch files on Linux and macOS, unchanged: a reimplementation of cmd.exe and COMMAND.COM that reproduces their parsing quirks, so the .bat your build, installer or toolchain ships with simply works — no Wine, no rewrite into shell.">
-<title>Cmd</title>
-<style>
-  .bg{fill:#ffffff}.edge{stroke:#d0d7de}.title{fill:#1f2328}.pitch{fill:#59636e}.chip{fill:#f6f8fa;stroke:#d0d7de}.chiptext{fill:#1f2328}.lang{fill:#59636e}
-  @media (prefers-color-scheme: dark){.bg{fill:#0d1117}.edge{stroke:#30363d}.title{fill:#f0f6fc}.pitch{fill:#9198a1}.chip{fill:#151b23;stroke:#3d444d}.chiptext{fill:#f0f6fc}.lang{fill:#9198a1}}
-  text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Noto Sans",Helvetica,Arial,sans-serif}
-</style>
-<clipPath id="card"><rect x="0" y="0" width="1200" height="400" rx="16"/></clipPath>
-<rect class="bg edge" x="0.5" y="0.5" width="1199" height="399" rx="16" stroke-width="1"/>
-<rect x="0" y="0" width="1200" height="8" fill="#178600" clip-path="url(#card)"/>
-<circle cx="1093" cy="78" r="8" fill="#178600"/>
-<text class="lang" x="1111" y="86" font-size="22">C#</text>
-<text class="title" x="64" y="112" font-size="64" font-weight="700">Cmd</text>
-<text class="pitch" x="64" y="176" font-size="26">Run Windows batch files on Linux and macOS, unchanged: a reimplementation</text>
-<text class="pitch" x="64" y="214" font-size="26">of cmd.exe and COMMAND.COM that reproduces their parsing quirks, so the</text>
-<text class="pitch" x="64" y="252" font-size="26">.bat your build, installer or toolchain ships with simply works — no…</text>
-<rect class="chip" x="64" y="292" width="267" height="44" rx="22" stroke-width="1"/>
-<text class="chiptext" x="197.5" y="321" font-size="20" text-anchor="middle">The real parsing model</text>
-<rect class="chip" x="345" y="292" width="164" height="44" rx="22" stroke-width="1"/>
-<text class="chiptext" x="427" y="321" font-size="20" text-anchor="middle">Control flow</text>
-<rect class="chip" x="523" y="292" width="102" height="44" rx="22" stroke-width="1"/>
-<text class="chiptext" x="574" y="321" font-size="20" text-anchor="middle">SET /A</text>
-<rect class="chip" x="639" y="292" width="174" height="44" rx="22" stroke-width="1"/>
-<text class="chiptext" x="726" y="321" font-size="20" text-anchor="middle">All FOR forms</text>
-<rect class="chip" x="827" y="292" width="257" height="44" rx="22" stroke-width="1"/>
-<text class="chiptext" x="955.5" y="321" font-size="20" text-anchor="middle">Redirection and pipes</text>
+<svg xmlns="http://www.w3.org/2000/svg" width="768" height="544" viewBox="0 0 768 544" role="img" aria-label="cmd demo.bat on Linux">
+<title>cmd demo.bat on Linux</title>
+<rect width="768" height="544" rx="12" fill="#0d1117" stroke="#30363d"/>
+<path d="M0 12a12 12 0 0 1 12-12h744a12 12 0 0 1 12 12v28h-768z" fill="#161b22"/>
+<circle cx="22" cy="20" r="6.5" fill="#ff5f56"/>
+<circle cx="44" cy="20" r="6.5" fill="#ffbd2e"/>
+<circle cx="66" cy="20" r="6.5" fill="#27c93f"/>
+<text x="384.0" y="25" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace" font-size="14" fill="#8b949e">cmd demo.bat on Linux</text>
+<text x="28" y="68" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace" font-size="16" fill="#7ee787" xml:space="preserve"><tspan fill="#7ee787">$</tspan><tspan fill="#e6edf3"> cat demo.bat</tspan></text>
+<text x="28" y="90" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace" font-size="16" fill="#d2a8ff" xml:space="preserve">@echo off</text>
+<text x="28" y="112" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace" font-size="16" fill="#d2a8ff" xml:space="preserve">setlocal enabledelayedexpansion</text>
+<text x="28" y="134" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace" font-size="16" fill="#d2a8ff" xml:space="preserve">echo Running %~nx0 on %OS%, in !CD:~0,2!</text>
+<text x="28" y="156" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace" font-size="16" fill="#d2a8ff" xml:space="preserve">set /a total=0</text>
+<text x="28" y="178" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace" font-size="16" fill="#d2a8ff" xml:space="preserve">for /l %%i in (1,1,4) do (</text>
+<text x="28" y="200" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace" font-size="16" fill="#d2a8ff" xml:space="preserve">  set /a total+=%%i*%%i</text>
+<text x="28" y="222" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace" font-size="16" fill="#d2a8ff" xml:space="preserve">  echo   %%i squared, running total !total!</text>
+<text x="28" y="244" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace" font-size="16" fill="#d2a8ff" xml:space="preserve">)</text>
+<text x="28" y="266" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace" font-size="16" fill="#d2a8ff" xml:space="preserve">for /f &quot;tokens=1,2 delims=:&quot; %%a in (&quot;answer:42&quot;) do echo The %%a is %%b.</text>
+<text x="28" y="288" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace" font-size="16" fill="#d2a8ff" xml:space="preserve">ver</text>
+<text x="28" y="310" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace" font-size="16" fill="#7ee787" xml:space="preserve"><tspan fill="#7ee787">$</tspan><tspan fill="#e6edf3"> cmd demo.bat</tspan></text>
+<text x="28" y="332" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace" font-size="16" fill="#c9d1d9" xml:space="preserve">Running demo.bat on Windows_NT, in Z:</text>
+<text x="28" y="354" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace" font-size="16" fill="#c9d1d9" xml:space="preserve">  1 squared, running total 1</text>
+<text x="28" y="376" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace" font-size="16" fill="#c9d1d9" xml:space="preserve">  2 squared, running total 5</text>
+<text x="28" y="398" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace" font-size="16" fill="#c9d1d9" xml:space="preserve">  3 squared, running total 14</text>
+<text x="28" y="420" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace" font-size="16" fill="#c9d1d9" xml:space="preserve">  4 squared, running total 30</text>
+<text x="28" y="442" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace" font-size="16" fill="#c9d1d9" xml:space="preserve">The answer is 42.</text>
+<text x="28" y="464" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace" font-size="16" fill="#c9d1d9" xml:space="preserve"></text>
+<text x="28" y="486" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace" font-size="16" fill="#c9d1d9" xml:space="preserve">Cmd [Version 10.0.19045] v0.1.0</text>
+<text x="28" y="508" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace" font-size="16" fill="#7ee787" xml:space="preserve"><tspan fill="#7ee787">$</tspan><tspan fill="#e6edf3"> </tspan></text>
 </svg>
