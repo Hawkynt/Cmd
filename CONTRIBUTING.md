@@ -1,90 +1,67 @@
 # Contributing
 
-Thanks for helping improve **ProjectName**. This guide covers building, testing, and the conventions
+Thanks for helping improve **Cmd**. This guide covers building, testing, and the conventions
 every change is expected to follow. Coding agents must also read [`AGENTS.md`](AGENTS.md).
 
 ## Prerequisites
 
-- A recent [.NET SDK](https://dotnet.microsoft.com/download) matching the `TargetFramework` in
-  `Directory.Build.props`.
-- `perl` and `node` are only needed to run the release/versioning scripts locally; CI provides them.
+- A stable [Rust toolchain](https://rustup.rs) at least as new as the `rust-version` in `Cargo.toml`,
+  with `rustfmt` and `clippy`.
+- [Wine](https://www.winehq.org) for the oracle tier (optional locally, always run by CI).
 
 ## Build
 
 ```bash
-dotnet restore ProjectName.sln
-dotnet build ProjectName.sln -c Release --no-restore
+cargo build --release
 ```
+
+The binary is `target/release/cmd`; copied or linked as `command` it runs the COMMAND.COM dialect.
 
 ## Test
 
 ```bash
-dotnet test ProjectName.sln -c Release                                   # everything
-dotnet test ProjectName.sln -c Release --filter "TestCategory!=Slow"     # the fast tier
+cargo test --all                          # the fast tier: unit tests, domain tests, the corpus
+cargo test --all -- --include-ignored     # everything, the Wine oracle included
 ```
 
-Tests are [NUnit](https://nunit.org). New behaviour is test-first: add the failing test, then make it
-pass. Keep test data deterministic (fixed seeds/strings) and generate it in setup rather than
-committing large binary fixtures.
+New behaviour is spec-first and test-first: state the rule in [`docs/SPEC.md`](docs/SPEC.md), add the
+failing test, then make it pass. Three kinds of test, from the inside out:
+
+| Where | What |
+| --- | --- |
+| `crates/cmd-core/src/**` (`#[cfg(test)]`) | One phase or module at a time: expansion, parser, arithmetic, paths. |
+| `crates/cmd-core/tests/interpreter.rs` | The interpreter against an in-memory host: behaviour without any real file, process or console. |
+| `tests/corpus/*.bat` + `crates/cmd/tests/corpus.rs` | The conformance corpus: real batch files through the real binary. |
+
+### The conformance corpus
+
+A case is `tests/corpus/name.bat` with its expected stdout in `name.out` and, when not 0, its exit
+status in `name.exit`. Each case runs in a fresh copy of the whole directory, so cases may read the
+data files beside them (and `_*.bat` helpers) but must clean up what they create. The files are
+byte-exact test data: `.gitattributes` and `.editorconfig` keep editors and git from touching their
+whitespace and line endings.
+
+The expected output is cmd.exe's. Record it under Wine (`wine cmd /c name.bat`), compare with ours,
+and where the two differ decide which one cmd.exe agrees with. When it is not Wine, add a
+`:: wine-differs: <what>` line, so the oracle skips the case and the reason stays visible.
 
 ### The two tiers
 
-A test belongs to the **fast tier** unless it says otherwise. That direction is deliberate: marking
-every fast test would mean tagging thousands of them and remembering to tag each new one, and the
-one somebody forgets silently drops out of the fast tier without anybody noticing. Opting out is a
-decision somebody makes once, in the open.
-
-A test opts out by carrying one of these categories:
+A test belongs to the **fast tier** unless it says otherwise. That direction is deliberate: the one
+test somebody forgets to mark must stay *in* the fast tier, not silently drop out of it. Opting out is
+a decision somebody makes once, in the open, with `#[ignore = "<Category>: <why>"]`:
 
 | Category | For |
 |---|---|
-| `Slow` | Quick in kind, expensive in practice — a large fixture, a long deadline, a wall-clock wait. The general escape hatch. |
-| `EndToEnd` | Drives the built artifact, a mount, or a real external tool end to end. |
-| `OsIntegration` | Needs something of the host: a driver, a service, elevated rights, a display. |
-| `ExternalInterop` | Checks our output against a third-party tool (7-Zip, zstd, flac …). |
+| `Slow` | Quick in kind, expensive in practice — a large fixture, a long deadline, a wall-clock wait. |
+| `EndToEnd` | Drives the built artifact or a real external tool end to end. |
+| `OsIntegration` | Needs something of the host: a service, elevated rights, a display. |
+| `ExternalInterop` | Checks our behaviour against a third-party implementation — the Wine oracle. |
 | `PolyglotInterop` | Round-trips through another language ecosystem. |
-| `Performance` | Asserts on wall-clock or throughput. Advisory: a shared runner must never turn a timing assertion into a red pull request. |
+| `Performance` | Asserts on wall-clock or throughput. Advisory only. |
 
-**Opting out defers a test, it never skips one.** Everything runs in the merge train's full battery. The tiers
-decide *when*, not *whether*.
-
-**Write `TestCategory!=`, never `Category!=`.** They select the same tests and report the same
-results, and only one of them actually skips anything: with `Category!=` the adapter filters the
-REPORTING and still executes the excluded fixtures. Measured on a 5,489-test suite, same assembly,
-same attributes:
-
-```
---filter "Category!=Slow"        5155 selected, 5143 passed, 12 skipped   5m17s
---filter "TestCategory!=Slow"    5155 selected, 5143 passed, 12 skipped     52s
-```
-
-Six times the cost for an identical answer. A fast tier written with `Category!=` looks correct in
-every way except the clock, which is the one thing it exists for.
-
-**Filter by category, never by `FullyQualifiedName`, once a suite is large.** With the NUnit3 VSTest
-adapter, an FQN filter selecting more than roughly two thousand tests makes the adapter **execute the
-whole assembly and discard the results of the tests the filter excluded**. Measured on a 27,555-case
-suite: a 3,707-case FQN selection charged 183s of test time and took **870s of wall clock**, with 681s
-of it in pauses no test duration accounts for. Stack samples of the test host during those pauses
-showed it running tests that were not in the selection and had no entry in the results file. A
-`Category` filter does not do this at any size — the same suite filtered by category runs 22,342 cases
-in 215s with no gaps at all.
-
-The practical rule: shard by category or by assembly. An FQN shard of a large suite costs more than
-running everything.
-
-Two rules that make the difference real:
-
-- **A test in the fast tier finishes in well under a second.** If it does not, either make it so or
-  tag it `Slow`. A fast tier that creeps up to twenty minutes stops being read, and then people
-  open pull requests to find out whether their code compiles — which runs the expensive tier ten
-  times per change instead of once.
-- **Measure over a window long enough to mean something.** A test that divides CPU time by
-  wall-clock, counts allocations per operation, or reads any other rate needs a sustained sample.
-  Over 90 ms the reading is thread start-up and tiered JIT, not the thing being measured; that is
-  how a four-core runner once reported 6.2 cores busy. Run such a test to a *duration*, not to a
-  fixed iteration count, so the window holds on a fast machine and a slow one alike — and tag it
-  `Slow`, because now it is.
+**Opting out defers a test, it never skips one.** `ci.yml` runs `--include-ignored`, so everything
+runs in the merge train's full battery. A fast-tier test finishes in well under a second.
 
 ## Commit conventions
 
@@ -95,46 +72,10 @@ Two rules that make the difference real:
 
 ## Code style
 
-- K&R braces (opening brace on the same line, `} else` and `} catch` on the closing brace's
-  line), 2-space indent (C#), file-scoped namespaces, `_camelCase` private fields, `this.`
-  qualification, XML docs on public members, LF endings.
-- `Nullable` and `ImplicitUsings` are enabled centrally in `Directory.Build.props`.
-
-## GUI screenshots
-
-GUI applications treat screenshots as generated product documentation. The README/docs should show
-**all primary dialogs and top-level windows that represent distinct workflows**, not just whatever
-window appears at startup. Typical candidates are the main window, settings/preferences,
-import/open/add flows, editors/configuration dialogs, export/save/publish flows, previews/results,
-reports, and substantial wizards. Do not multiply screenshots for trivial confirmation boxes or
-visually identical variants.
-
-One of them is the hero shot and goes directly under the README's pitch, with no heading — it is the
-image that decides whether a reader keeps reading. The rest are the tour, under `## 🖼️ Screenshots`.
-A repo that sets `repo-readme-gui: true` on the shared workflow has both checked.
-
-Each documented surface needs an application-owned demo scenario. Prefer a hidden/documentation-only
-startup option such as `--screenshot-demo=<scenario>:<output>` or an equivalent internal entry point
-that opens the real UI in a deterministic state and writes the image without operator interaction.
-The exact mechanism is project-specific; these properties are not:
-
-- Build the scenario from the application's real domain models, presenters/view-models and controls.
-  Do not draw fake table rows over the UI, stitch screenshots, or maintain a parallel mock screen.
-- Populate enough plausible data to make the screenshot useful: multiple representative items,
-  meaningful names and values, different statuses, optional fields, edits/warnings where relevant,
-  and edge cases worth seeing. An empty dialog is technically reproducible and practically useless.
-- Keep it deterministic and private: fixed values/seeds/timestamps, no personal data, no live network
-  or cloud dependency, and no dependency on locally installed third-party tools when equivalent
-  in-memory/pre-parsed data can drive the same production UI.
-- Make scenarios independently addressable so CI can capture each primary dialog/window directly.
-  Adding a new primary surface means adding its scenario and screenshot in the same change.
-- Store generated images under a descriptive path such as `screenshots/` or `docs/screenshots/`, use
-  descriptive kebab-case filenames, reference them from README/docs with useful alt text, and keep
-  the surrounding text authoritative — screenshots complement documentation rather than replacing it.
-
-`generate.yml` should regenerate every committed screenshot on a working-branch push and commit the
-changed files through `Hawkynt/RepositoryTemplate/commit-generated-file@v1`. The generation job should
-also sanity-check that each expected image exists and is a plausible image before committing it.
+- `cargo fmt` (see `rustfmt.toml`) and `cargo clippy --all-targets -- -D warnings`.
+- `crates/cmd-core` is the domain: no `std::fs`, `std::process`, `std::env` or clock calls there —
+  go through the `Host` trait. It speaks Windows paths only.
+- Names follow the spec's ubiquitous language (spec §2). cmd's own message texts are copied exactly.
 
 ## Continuous integration
 
@@ -142,13 +83,13 @@ Workflows live in `.github/workflows/`:
 
 | Workflow | Trigger | Purpose |
 |---|---|---|
-| `smoke.yml` | push to a working branch; a pull request from a fork | The reduced battery, and the gate a pull request needs to board the train. One OS, fast tests only. Minutes. |
-| `generate.yml` | push to a working branch | Refreshes derived files (screenshots, references), commits them onto the branch, then dispatches `smoke.yml` for the new head. |
-| `ci.yml` | dispatched by the train on `merge-train`; called by `release.yml` | The full battery. Every OS, every category, coverage. Never on a pull request. |
+| `smoke.yml` | push to a working branch; a pull request from a fork | The reduced battery, and the gate a pull request needs to board the train. Linux, fast tier, fmt, clippy, README check. Minutes. |
+| `generate.yml` | push to a working branch | Refreshes the README hero card, commits it onto the branch, then dispatches `smoke.yml` for the new head. |
+| `ci.yml` | dispatched by the train on `merge-train`; called by `release.yml` | The full battery. Linux, Windows and macOS, every tier, the Wine oracle. Never on a pull request. |
 | `train.yml` | a finished Smoke or CI run, a `/merge` comment, every 30 minutes | The merge train: batches the eligible pull requests, runs `ci.yml` once on the batch, merges it. |
 | `_build.yml` | called by release/nightly | Shared build/pack step so both paths produce identical artifacts. |
 | `nightly.yml` | after the train merges into `main` | Dated `nightly-YYYYMMDD` prerelease, GFS-pruned. |
-| `release.yml` | manual dispatch | Cuts a dated `vYYYYMMDD` release; publishes NuGet packages when configured. |
+| `release.yml` | manual dispatch | Cuts a dated `vYYYYMMDD` release with the binaries of every platform. |
 
 ### Reduced on every push, full once per batch
 
@@ -159,35 +100,18 @@ merge train               ->  ci.yml on merge-train        the full battery, onc
 push to main              ->  only the train, via the merge API; then nightly.yml
 ```
 
-The workflows call shared reusable workflows, so a repo declares intent rather than
-copying a matrix:
-
-```yaml
-# .github/workflows/smoke.yml
-jobs:
-  smoke:
-    uses: Hawkynt/RepositoryTemplate/.github/workflows/dotnet-smoke.yml@v1
-    with:
-      solution: ProjectName.sln
-```
+The jobs are plain cargo invocations; the shared tooling (README check, version stamping, release
+notes, nightly pruning, the merge train) comes from `Hawkynt/RepositoryTemplate/<action>@v1`.
 
 Three properties of this split are not negotiable:
 
 - **Every job declares `timeout-minutes`.** Without one a job inherits GitHub's six-hour default, so
   anything wedged — a hung mount, a deadlocked pump, a UI waiting on a window that never opens —
   holds a runner for six hours and queues every other job behind it. Size it at roughly twice the
-  observed successful run. The shared workflows take `timeout-minutes` and
-  `coverage-timeout-minutes` inputs and default to 60 and 120.
-- **Coverage is a reporting metric, not a gate.** Instrumentation costs several times the test run.
-  Once it exceeds what a pull request can wait for, set `coverage: false` on the shared workflow and
-  measure on a schedule instead, in a workflow that is *not* `cancel-in-progress` so it can actually
-  finish. Coverage that never completes before the next push supersedes it reports nothing while
-  blocking everything — that is not a stricter gate, it is an unread one.
-- **Every category has somewhere it runs.** A category excluded from the main filter needs its own
-  step, or its tests execute nowhere. This is easy to get wrong by omission and invisible when you
-  do: one repo excluded `ExternalInterop` from the core filter and never added the step, so 17 files
-  and ~167 cases — the ones checking our output against real 7-Zip, zstd and flac — never ran on any
-  runner. After changing a filter, list the categories and confirm each appears in some step.
+  observed successful run.
+- **Every tier has somewhere it runs.** An `#[ignore]`d test runs only where `--include-ignored` (or
+  `--ignored`) is passed — today `ci.yml`'s `oracle` job. A tier with no job executes nowhere, and
+  nothing reports that.
 
 ### The merge train
 
@@ -285,40 +209,14 @@ linter:
 actionlint .github/workflows/*.yml
 ```
 
-### When the package-README check fails
-
-The check regenerates each package's README and `REFERENCE.md` from the built assembly plus its XML
-docs, and compares. Two things about it are worth knowing before you try to debug one locally.
-
-**The generated output depends on the SDK.** CI installs a preview SDK (`dotnet-quality: preview`),
-which emits XML documentation for C# `extension(T)` members; a stable SDK does not. So a reference
-regenerated on a stable SDK loses those summaries, and one regenerated on CI gains them — the same
-source, the same command, two different correct answers. A check that passes locally can fail on CI
-for that reason alone, and a stale reference can ship because the author's SDK could not see the
-difference.
-
-**Take CI's output, do not rebuild.** The action uploads the regenerated files as a
-`package-readmes` artifact whenever the check fails, precisely so a red build is a download rather
-than a debugging session:
-
-```bash
-gh api "repos/OWNER/REPO/actions/runs/<run-id>/artifacts" \
-  --jq '.artifacts[] | select(.name=="package-readmes") | .id'
-gh api "repos/OWNER/REPO/actions/artifacts/<id>/zip" > readmes.zip
-```
-
-Diff before committing, and diff with `--strip-trailing-cr`. The check may run on a Windows runner,
-where the generator writes CRLF; against LF files in git that shows every line as changed and hides
-whether anything real moved.
-
 ### When the repo-README check fails
 
-Nothing above applies. This one reads one file and generates nothing, so there is no artifact to
+This check reads one file and generates nothing, so there is no artifact to
 fetch, no SDK to match and no line endings to argue with — reproduce it in full with one command:
 
 ```bash
-curl -sL https://raw.githubusercontent.com/Hawkynt/RepositoryTemplate/v1/scripts/repo-readme.mjs -o /tmp/repo-readme.mjs
-node /tmp/repo-readme.mjs --check . --repo OWNER/REPO
+curl -sL https://raw.githubusercontent.com/Hawkynt/RepositoryTemplate/v1/scripts/repo-readme.mjs -o repo-readme.mjs
+node repo-readme.mjs --check . --repo Hawkynt/Cmd
 ```
 
 Every finding names the rule that produced it and the line it sits on, and CI reports them as

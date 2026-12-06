@@ -1,5 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="400" viewBox="0 0 1200 400" role="img" aria-label="RepositoryTemplate: Clean starting point for Hawkynt's C# repositories — the standard scaffolding, the shared CI pipeline, and the reusable nuget-publish Trusted Publishing action, all in one place.">
-<title>RepositoryTemplate</title>
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="400" viewBox="0 0 1200 400" role="img" aria-label="Cmd: Run Windows batch files on Linux and macOS, unchanged: a reimplementation of cmd.exe and COMMAND.COM that reproduces their parsing quirks, so the .bat your build, installer or toolchain ships with simply works — no Wine, no rewrite into shell.">
+<title>Cmd</title>
 <style>
   .bg{fill:#ffffff}.edge{stroke:#d0d7de}.title{fill:#1f2328}.pitch{fill:#59636e}.chip{fill:#f6f8fa;stroke:#d0d7de}.chiptext{fill:#1f2328}.lang{fill:#59636e}
   @media (prefers-color-scheme: dark){.bg{fill:#0d1117}.edge{stroke:#30363d}.title{fill:#f0f6fc}.pitch{fill:#9198a1}.chip{fill:#151b23;stroke:#3d444d}.chiptext{fill:#f0f6fc}.lang{fill:#9198a1}}
@@ -7,19 +7,21 @@
 </style>
 <clipPath id="card"><rect x="0" y="0" width="1200" height="400" rx="16"/></clipPath>
 <rect class="bg edge" x="0.5" y="0.5" width="1199" height="399" rx="16" stroke-width="1"/>
-<rect x="0" y="0" width="1200" height="8" fill="#178600" clip-path="url(#card)"/>
-<circle cx="1093" cy="78" r="8" fill="#178600"/>
-<text class="lang" x="1111" y="86" font-size="22">C#</text>
-<text class="title" x="64" y="112" font-size="64" font-weight="700">RepositoryTemplate</text>
-<text class="pitch" x="64" y="176" font-size="26">Clean starting point for Hawkynt's C# repositories — the standard</text>
-<text class="pitch" x="64" y="214" font-size="26">scaffolding, the shared CI pipeline, and the reusable nuget-publish</text>
-<text class="pitch" x="64" y="252" font-size="26">Trusted Publishing action, all in one place.</text>
-<rect class="chip" x="64" y="292" width="154" height="44" rx="22" stroke-width="1"/>
-<text class="chiptext" x="141" y="321" font-size="20" text-anchor="middle">Reusable CI</text>
-<rect class="chip" x="232" y="292" width="185" height="44" rx="22" stroke-width="1"/>
-<text class="chiptext" x="324.5" y="321" font-size="20" text-anchor="middle">Dated releases</text>
-<rect class="chip" x="431" y="292" width="236" height="44" rx="22" stroke-width="1"/>
-<text class="chiptext" x="549" y="321" font-size="20" text-anchor="middle">Versions from files</text>
-<rect class="chip" x="681" y="292" width="226" height="44" rx="22" stroke-width="1"/>
-<text class="chiptext" x="794" y="321" font-size="20" text-anchor="middle">Trusted Publishing</text>
+<rect x="0" y="0" width="1200" height="8" fill="#dea584" clip-path="url(#card)"/>
+<circle cx="1069" cy="78" r="8" fill="#dea584"/>
+<text class="lang" x="1087" y="86" font-size="22">Rust</text>
+<text class="title" x="64" y="112" font-size="64" font-weight="700">Cmd</text>
+<text class="pitch" x="64" y="176" font-size="26">Run Windows batch files on Linux and macOS, unchanged: a reimplementation</text>
+<text class="pitch" x="64" y="214" font-size="26">of cmd.exe and COMMAND.COM that reproduces their parsing quirks, so the</text>
+<text class="pitch" x="64" y="252" font-size="26">.bat your build, installer or toolchain ships with simply works — no…</text>
+<rect class="chip" x="64" y="292" width="267" height="44" rx="22" stroke-width="1"/>
+<text class="chiptext" x="197.5" y="321" font-size="20" text-anchor="middle">The real parsing model</text>
+<rect class="chip" x="345" y="292" width="164" height="44" rx="22" stroke-width="1"/>
+<text class="chiptext" x="427" y="321" font-size="20" text-anchor="middle">Control flow</text>
+<rect class="chip" x="523" y="292" width="102" height="44" rx="22" stroke-width="1"/>
+<text class="chiptext" x="574" y="321" font-size="20" text-anchor="middle">SET /A</text>
+<rect class="chip" x="639" y="292" width="174" height="44" rx="22" stroke-width="1"/>
+<text class="chiptext" x="726" y="321" font-size="20" text-anchor="middle">All FOR forms</text>
+<rect class="chip" x="827" y="292" width="257" height="44" rx="22" stroke-width="1"/>
+<text class="chiptext" x="955.5" y="321" font-size="20" text-anchor="middle">Redirection and pipes</text>
 </svg>
