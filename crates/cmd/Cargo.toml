@@ -1,0 +1,17 @@
+[package]
+name = "cmd"
+version = "0.1.0"
+description = "cmd.exe / COMMAND.COM for Linux, macOS and Windows: runs Windows batch files natively"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "cmd"
+path = "src/main.rs"
+
+[dependencies]
+cmd-core = { path = "../cmd-core" }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
