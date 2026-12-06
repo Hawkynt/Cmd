@@ -1,0 +1,959 @@
+//! The internal commands of cmd.
+
+use crate::argv::split_batch_args;
+use crate::arith::{self, ArithVars};
+use crate::expand;
+use crate::host::Host;
+use crate::interp::{Dialect, Flow, Interpreter, Io, parse_int, strip_quotes};
+use crate::parse::is_delim;
+use crate::winpath;
+
+const BUILTINS: &[&str] = &[
+    "BREAK", "CALL", "CD", "CHDIR", "CHCP", "CLS", "COLOR", "COPY", "DATE", "DEL", "DIR", "ECHO", "ENDLOCAL", "ERASE",
+    "EXIT", "FOR", "GOTO", "IF", "MD", "MKDIR", "MOVE", "PATH", "PAUSE", "POPD", "PROMPT", "PUSHD", "RD", "REM", "REN",
+    "RENAME", "RMDIR", "SET", "SETLOCAL", "SHIFT", "START", "TIME", "TITLE", "TYPE", "VER", "VERIFY", "VOL",
+];
+
+/// Commands that exist only with command extensions (cmd.exe), not in COMMAND.COM.
+const EXTENSION_ONLY: &[&str] = &["COLOR", "ENDLOCAL", "POPD", "PUSHD", "SETLOCAL", "START", "TITLE", "CHDIR"];
+
+/// True when `name` is an internal command.
+pub fn is_builtin(name: &str, extensions: bool) -> bool {
+    let upper = name.to_uppercase();
+    BUILTINS.contains(&upper.as_str()) && (extensions || !EXTENSION_ONLY.contains(&upper.as_str()) || upper == "CHDIR")
+}
+
+/// The words of an argument string, quotes removed.
+fn words(rest: &str) -> Vec<String> {
+    split_batch_args(rest).into_iter().map(|w| strip_quotes(&w).into_owned()).collect()
+}
+
+/// Splits `/X` switches (case-insensitive, upper-cased) from the other arguments.
+fn switches(rest: &str) -> (Vec<String>, Vec<String>) {
+    let mut flags = Vec::new();
+    let mut args = Vec::new();
+    for w in split_batch_args(rest) {
+        if let Some(switch) = w.strip_prefix('/') {
+            // `/s/q` is two switches.
+            flags.extend(switch.split('/').filter(|s| !s.is_empty()).map(str::to_uppercase));
+        } else {
+            args.push(strip_quotes(&w).into_owned());
+        }
+    }
+    (flags, args)
+}
+
+/// Formats a byte count with thousands separators, as DIR prints it.
+fn grouped(n: u64) -> String {
+    let s = n.to_string();
+    let mut out = String::new();
+    for (i, c) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+struct Vars<'a, H: Host>(&'a mut Interpreter<H>);
+
+impl<H: Host> ArithVars for Vars<'_, H> {
+    fn get(&self, name: &str) -> Option<String> {
+        self.0.lookup(name)
+    }
+    fn set(&mut self, name: &str, value: i32) {
+        self.0.env.set(name, &value.to_string());
+    }
+}
+
+impl<H: Host> Interpreter<H> {
+    fn ok(&mut self) -> Flow {
+        self.last_code = 0;
+        Flow::Next
+    }
+
+    fn fail(&mut self, io: &Io, msg: &str) -> Flow {
+        if !msg.is_empty() {
+            self.errln(io, msg);
+        }
+        self.last_code = 1;
+        self.errorlevel = 1;
+        Flow::Next
+    }
+
+    /// Runs `name` if it is an internal command.
+    pub(crate) fn builtin(&mut self, name: &str, rest: &str, io: &Io) -> Option<Flow> {
+        if !is_builtin(name, self.extensions) {
+            return None;
+        }
+        Some(match name {
+            "ECHO" => self.cmd_echo(rest, io),
+            "SET" => self.cmd_set(rest, io),
+            "SETLOCAL" => self.cmd_setlocal(rest, io),
+            "ENDLOCAL" => {
+                self.endlocal();
+                self.ok()
+            }
+            "CALL" => self.cmd_call(rest, io),
+            "GOTO" => self.cmd_goto(rest, io),
+            "SHIFT" => self.cmd_shift(rest),
+            "EXIT" => self.cmd_exit(rest),
+            "CD" | "CHDIR" => self.cmd_cd(rest, io),
+            "PUSHD" => self.cmd_pushd(rest, io),
+            "POPD" => {
+                if let Some(dir) = self.dir_stack.pop() {
+                    self.set_cwd(&dir);
+                }
+                self.ok()
+            }
+            "CLS" => {
+                match io.stdout {
+                    crate::host::Sink::Console => self.host.console_clear(),
+                    _ => self.out(io, "\u{0c}"),
+                }
+                self.ok()
+            }
+            "TYPE" => self.cmd_type(rest, io),
+            "MD" | "MKDIR" => self.cmd_md(rest, io),
+            "RD" | "RMDIR" => self.cmd_rd(rest, io),
+            "DEL" | "ERASE" => self.cmd_del(rest, io),
+            "REN" | "RENAME" => self.cmd_ren(rest, io),
+            "COPY" => self.cmd_copy(rest, io),
+            "MOVE" => self.cmd_move(rest, io),
+            "DIR" => self.cmd_dir(rest, io),
+            "VER" => {
+                // `ver >nul` is the idiom for resetting ERRORLEVEL to 0.
+                self.errorlevel = 0;
+                let v = self.version_string();
+                self.outln(io, "");
+                self.outln(io, &v);
+                self.ok()
+            }
+            "VOL" => {
+                let drive = winpath::drive_of(self.cwd()).unwrap_or('C');
+                self.outln(io, &format!(" Volume in drive {drive} has no label."));
+                self.outln(io, " Volume Serial Number is 0000-0000");
+                self.ok()
+            }
+            "TITLE" => {
+                self.host.console_title(rest.trim());
+                self.ok()
+            }
+            "COLOR" | "BREAK" => self.ok(),
+            "CHCP" => {
+                self.outln(io, "Active code page: 65001");
+                self.ok()
+            }
+            "VERIFY" => match rest.trim().to_uppercase().as_str() {
+                "" => {
+                    self.outln(io, "VERIFY is off.");
+                    self.ok()
+                }
+                "ON" | "OFF" => {
+                    self.errorlevel = 0;
+                    self.ok()
+                }
+                _ => self.fail(io, "Must specify ON or OFF."),
+            },
+            "PATH" => self.cmd_path(rest, io),
+            "PROMPT" => {
+                let p = rest.trim_start_matches(is_delim);
+                self.env.set("PROMPT", if p.is_empty() { "$P$G" } else { p });
+                self.ok()
+            }
+            "PAUSE" => {
+                self.out(io, "Press any key to continue . . . ");
+                match io.stdin {
+                    crate::host::Source::Console => self.host.console_wait_key(),
+                    _ => {
+                        self.read_line(io);
+                    }
+                }
+                self.outln(io, "");
+                self.ok()
+            }
+            "DATE" => {
+                let d = self.date_string();
+                if rest.trim().eq_ignore_ascii_case("/t") {
+                    self.outln(io, &d);
+                } else {
+                    self.outln(io, &format!("The current date is: {d}"));
+                }
+                self.ok()
+            }
+            "TIME" => {
+                let t = self.time_string();
+                if rest.trim().eq_ignore_ascii_case("/t") {
+                    self.outln(io, &t[..5]);
+                } else {
+                    self.outln(io, &format!("The current time is: {t}"));
+                }
+                self.ok()
+            }
+            "START" => self.cmd_start(rest, io),
+            // Parsed by phase 2; reaching here means the line was e.g. `if` alone.
+            "IF" | "FOR" => self.fail(io, "The syntax of the command is incorrect."),
+            "REM" => self.ok(),
+            _ => return None,
+        })
+    }
+
+    fn cmd_echo(&mut self, rest: &str, io: &Io) -> Flow {
+        let Some(first) = rest.chars().next() else {
+            let state = if self.echo { "on" } else { "off" };
+            self.outln(io, &format!("ECHO is {state}."));
+            return self.ok();
+        };
+        let after = &rest[first.len_utf8()..];
+        if is_delim(first) {
+            let word = after.trim();
+            if word.is_empty() {
+                let state = if self.echo { "on" } else { "off" };
+                self.outln(io, &format!("ECHO is {state}."));
+                return self.ok();
+            }
+            if word.eq_ignore_ascii_case("on") {
+                self.echo = true;
+                return self.ok();
+            }
+            if word.eq_ignore_ascii_case("off") {
+                self.echo = false;
+                return self.ok();
+            }
+        }
+        self.outln(io, after);
+        self.ok()
+    }
+
+    fn cmd_set(&mut self, rest: &str, io: &Io) -> Flow {
+        let r = rest.trim_start_matches([' ', '\t']);
+        if r.is_empty() {
+            let lines: Vec<String> = self.env.iter().map(|(k, v)| format!("{k}={v}")).collect();
+            for l in lines {
+                self.outln(io, &l);
+            }
+            return self.ok();
+        }
+        let lower = r.to_lowercase();
+        if self.extensions && lower.starts_with("/a") {
+            let expr = &r[2..];
+            return match arith::evaluate(expr, &mut Vars(self)) {
+                Ok(v) => {
+                    if !self.in_batch() {
+                        self.out(io, &v.to_string());
+                    }
+                    self.ok()
+                }
+                Err(e) => self.fail(io, &e.to_string()),
+            };
+        }
+        if self.extensions && lower.starts_with("/p") {
+            let body = unquote_assignment(r[2..].trim_start());
+            let Some((name, prompt)) = body.split_once('=') else {
+                return self.fail(io, "The syntax of the command is incorrect.");
+            };
+            let name = name.to_string();
+            self.out(io, prompt);
+            return match self.read_line(io) {
+                Some(line) if !line.is_empty() => {
+                    self.env.set(&name, &line);
+                    self.ok()
+                }
+                _ => self.fail(io, ""),
+            };
+        }
+        let body = unquote_assignment(r);
+        match body.split_once('=') {
+            Some(("", _)) => self.fail(io, "The syntax of the command is incorrect."),
+            Some((name, value)) => {
+                let (name, value) = (name.to_string(), value.to_string());
+                if value.is_empty() && self.env.get(&name).is_none() {
+                    return self.fail(io, &format!("Environment variable {name} not defined"));
+                }
+                self.env.set(&name, &value);
+                self.ok()
+            }
+            None => {
+                let name = body.trim_end().to_string();
+                let lines: Vec<String> = self.env.with_prefix(&name).map(|(k, v)| format!("{k}={v}")).collect();
+                if lines.is_empty() {
+                    return self.fail(io, &format!("Environment variable {name} not defined"));
+                }
+                for l in lines {
+                    self.outln(io, &l);
+                }
+                self.ok()
+            }
+        }
+    }
+
+    fn cmd_setlocal(&mut self, rest: &str, io: &Io) -> Flow {
+        if !self.setlocal() {
+            return self.ok();
+        }
+        let mut errorlevel = 0;
+        for w in words(rest) {
+            match w.to_uppercase().as_str() {
+                "ENABLEEXTENSIONS" => self.extensions = self.dialect == Dialect::Cmd,
+                "DISABLEEXTENSIONS" => {
+                    self.extensions = false;
+                    self.delayed = false;
+                }
+                "ENABLEDELAYEDEXPANSION" => self.delayed = self.dialect == Dialect::Cmd,
+                "DISABLEDELAYEDEXPANSION" => self.delayed = false,
+                _ => errorlevel = 1,
+            }
+        }
+        if errorlevel != 0 {
+            return self.fail(io, "Invalid parameter to SETLOCAL command");
+        }
+        if !rest.trim().is_empty() {
+            self.errorlevel = 0;
+        }
+        self.ok()
+    }
+
+    fn cmd_call(&mut self, rest: &str, io: &Io) -> Flow {
+        let r = rest.trim_start_matches(is_delim);
+        if r.is_empty() {
+            // `(call )` succeeds and `(call)` fails: the idioms for setting ERRORLEVEL to 0 and 1.
+            let code = i32::from(rest.is_empty());
+            self.errorlevel = code;
+            self.last_code = code;
+            return Flow::Next;
+        }
+        if self.extensions && r.starts_with(':') {
+            let end = r.find(|c: char| is_delim(c)).unwrap_or(r.len());
+            let (label, args) = (&r[..end], &r[end..]);
+            let Some((script, pos)) = self.current_script() else {
+                return self.fail(io, "Invalid attempt to call batch label outside of batch script.");
+            };
+            let Some(line) = script.find_label(label, pos) else {
+                return self.fail(io, &format!("The system cannot find the batch label specified - {}", &label[1..]));
+            };
+            return self.call_batch(script, line + 1, label, args);
+        }
+        // CALL expands percent signs a second time, then runs the command.
+        let text = expand::percent(r, self.in_batch(), self);
+        let ext = self.extensions;
+        let (name, args) = crate::parse::split_command(&text, |n| is_builtin(n, ext));
+        let (name, args) = (name.to_string(), args.to_string());
+        if matches!(name.to_uppercase().as_str(), "IF" | "FOR" | "REM") {
+            return self.fail(
+                io,
+                &format!(
+                    "'{name}' is not recognized as an internal or external command,\noperable program or batch file."
+                ),
+            );
+        }
+        // A CALLed command starts from ERRORLEVEL 0.
+        self.errorlevel = 0;
+        self.run_command(&name, &args, io, true)
+    }
+
+    fn cmd_goto(&mut self, rest: &str, io: &Io) -> Flow {
+        let r = rest.trim_start_matches(is_delim).trim_start_matches(':');
+        let end = r.find(|c: char| is_delim(c) || "&|<>+".contains(c)).unwrap_or(r.len());
+        let label = &r[..end];
+        if label.is_empty() {
+            self.errln(io, "No batch label specified to GOTO command.");
+            return Flow::Abort;
+        }
+        if !self.in_batch() {
+            return self.ok();
+        }
+        if self.extensions && label.eq_ignore_ascii_case("eof") {
+            return Flow::Return;
+        }
+        Flow::Goto(label.to_string())
+    }
+
+    fn cmd_shift(&mut self, rest: &str) -> Flow {
+        let r = rest.trim();
+        let from = r.strip_prefix('/').and_then(|n| n.parse().ok()).filter(|_| self.extensions).unwrap_or(0);
+        self.shift(from);
+        self.ok()
+    }
+
+    fn cmd_exit(&mut self, rest: &str) -> Flow {
+        let mut w = split_batch_args(rest).into_iter();
+        let first = w.next();
+        let is_b = first.as_deref().is_some_and(|f| f.eq_ignore_ascii_case("/b"));
+        let code_text = if is_b { w.next() } else { first };
+        let code = code_text.map(|c| parse_int(&c).unwrap_or(0) as i32).unwrap_or(self.errorlevel);
+        if is_b && self.in_batch() {
+            self.errorlevel = code;
+            self.last_code = code;
+            return Flow::Return;
+        }
+        Flow::Exit(code)
+    }
+
+    fn cmd_cd(&mut self, rest: &str, io: &Io) -> Flow {
+        let mut r = rest.trim_matches(|c: char| is_delim(c)).to_string();
+        let mut switch_drive = false;
+        if r.len() >= 2 && r[..2].eq_ignore_ascii_case("/d") {
+            switch_drive = true;
+            r = r[2..].trim_start_matches(is_delim).to_string();
+        }
+        let r = strip_quotes(&r).trim_end().to_string();
+        if r.is_empty() {
+            let cwd = self.cwd().to_string();
+            self.outln(io, &cwd);
+            return self.ok();
+        }
+        if r.len() == 2 && r.ends_with(':') {
+            let d = self.cwd_of(r.as_bytes()[0].to_ascii_uppercase() as char);
+            self.outln(io, &d);
+            return self.ok();
+        }
+        let target = self.abs(&r);
+        if !self.host.metadata(&target).is_some_and(|m| m.is_dir) {
+            return self.fail(io, "The system cannot find the path specified.");
+        }
+        let target = self.host.canonicalize(&target).unwrap_or(target);
+        if switch_drive || winpath::drive_of(&target) == winpath::drive_of(self.cwd()) {
+            self.set_cwd(&target);
+        } else if let Some(d) = winpath::drive_of(&target) {
+            self.drive_cwds.insert(d, target);
+        }
+        self.ok()
+    }
+
+    fn cmd_pushd(&mut self, rest: &str, io: &Io) -> Flow {
+        let r = strip_quotes(rest.trim()).to_string();
+        if r.is_empty() {
+            let dirs: Vec<String> = self.dir_stack.iter().rev().cloned().collect();
+            for d in dirs {
+                self.outln(io, &d);
+            }
+            return self.ok();
+        }
+        let target = self.abs(&r);
+        if !self.host.metadata(&target).is_some_and(|m| m.is_dir) {
+            return self.fail(io, "The system cannot find the path specified.");
+        }
+        let target = self.host.canonicalize(&target).unwrap_or(target);
+        let old = self.cwd().to_string();
+        self.dir_stack.push(old);
+        self.set_cwd(&target);
+        self.ok()
+    }
+
+    fn cmd_type(&mut self, rest: &str, io: &Io) -> Flow {
+        let files = words(rest);
+        if files.is_empty() {
+            return self.fail(io, "The syntax of the command is incorrect.");
+        }
+        let mut failed = false;
+        for f in files {
+            let full = self.abs(&f);
+            let name = winpath::file_name(&full).to_string();
+            let paths: Vec<String> = if winpath::has_wildcard(&name) {
+                let dir = winpath::parent(&full);
+                self.matching(&dir, &name, Some(false)).into_iter().map(|n| winpath::join(&dir, &n)).collect()
+            } else {
+                vec![full]
+            };
+            if paths.is_empty() {
+                self.errln(io, "The system cannot find the file specified.");
+                failed = true;
+            }
+            let many = paths.len() > 1;
+            for p in paths {
+                match self.host.read_file(&p) {
+                    Ok(data) => {
+                        if many {
+                            let nl = self.host.newline();
+                            self.write(&io.stderr, format!("{nl}{}{nl}{nl}{nl}", winpath::file_name(&p)).as_bytes());
+                        }
+                        self.write(&io.stdout, &data);
+                    }
+                    Err(_) => {
+                        let msg = if self.host.metadata(&p).is_some_and(|m| m.is_dir) {
+                            "Access is denied."
+                        } else {
+                            "The system cannot find the file specified."
+                        };
+                        self.errln(io, msg);
+                        failed = true;
+                    }
+                }
+            }
+        }
+        if failed { self.fail(io, "") } else { self.ok() }
+    }
+
+    fn cmd_md(&mut self, rest: &str, io: &Io) -> Flow {
+        let dirs = words(rest);
+        if dirs.is_empty() {
+            return self.fail(io, "The syntax of the command is incorrect.");
+        }
+        let mut failed = false;
+        for d in dirs {
+            let full = self.abs(&d);
+            if self.host.metadata(&full).is_some() {
+                self.errln(io, &format!("A subdirectory or file {d} already exists."));
+                failed = true;
+                continue;
+            }
+            // Create every missing level, as command extensions do.
+            let mut missing = vec![full.clone()];
+            let mut p = winpath::parent(&full);
+            while self.host.metadata(&p).is_none() && p.len() > 3 {
+                missing.push(p.clone());
+                p = winpath::parent(&p);
+            }
+            for m in missing.iter().rev() {
+                if self.host.create_dir(m).is_err() {
+                    self.errln(io, "The system cannot find the path specified.");
+                    failed = true;
+                    break;
+                }
+            }
+        }
+        if failed { self.fail(io, "") } else { self.ok() }
+    }
+
+    fn remove_tree(&mut self, dir: &str) -> std::io::Result<()> {
+        for e in self.host.read_dir(dir)? {
+            let p = winpath::join(dir, &e.name);
+            if e.info.is_dir { self.remove_tree(&p)? } else { self.host.remove_file(&p)? }
+        }
+        self.host.remove_dir(dir)
+    }
+
+    fn cmd_rd(&mut self, rest: &str, io: &Io) -> Flow {
+        let (flags, dirs) = switches(rest);
+        let recursive = flags.iter().any(|f| f == "S");
+        if dirs.is_empty() {
+            return self.fail(io, "The syntax of the command is incorrect.");
+        }
+        let mut failed = false;
+        for d in dirs {
+            let full = self.abs(&d);
+            match self.host.metadata(&full) {
+                None => {
+                    self.errln(io, "The system cannot find the file specified.");
+                    failed = true;
+                }
+                Some(m) if !m.is_dir => {
+                    self.errln(io, "The directory name is invalid.");
+                    failed = true;
+                }
+                Some(_) => {
+                    let result = if recursive { self.remove_tree(&full) } else { self.host.remove_dir(&full) };
+                    if result.is_err() {
+                        self.errln(io, "The directory is not empty.");
+                        failed = true;
+                    }
+                }
+            }
+        }
+        if failed { self.fail(io, "") } else { self.ok() }
+    }
+
+    fn cmd_del(&mut self, rest: &str, io: &Io) -> Flow {
+        let (flags, patterns) = switches(rest);
+        let quiet = flags.iter().any(|f| f == "Q");
+        let recursive = flags.iter().any(|f| f == "S");
+        if patterns.is_empty() {
+            return self.fail(io, "The syntax of the command is incorrect.");
+        }
+        for p in patterns {
+            let mut full = self.abs(&p);
+            if self.host.metadata(&full).is_some_and(|m| m.is_dir) {
+                full = winpath::join(&full, "*");
+            }
+            let (dir, pattern) = (winpath::parent(&full), winpath::file_name(&full).to_string());
+            if !quiet && (pattern == "*" || pattern == "*.*") {
+                self.out(io, &format!("{}, Are you sure (Y/N)? ", winpath::join(&dir, "*")));
+                let answer = self.read_line(io).unwrap_or_default();
+                if !answer.trim().eq_ignore_ascii_case("y") {
+                    continue;
+                }
+            }
+            let mut dirs = vec![dir];
+            let mut i = 0;
+            let mut deleted = 0;
+            while i < dirs.len() {
+                let d = dirs[i].clone();
+                if recursive {
+                    let subs: Vec<String> =
+                        self.matching(&d, "*", Some(true)).into_iter().map(|s| winpath::join(&d, &s)).collect();
+                    dirs.extend(subs);
+                }
+                for name in self.matching(&d, &pattern, Some(false)) {
+                    let path = winpath::join(&d, &name);
+                    if self.host.remove_file(&path).is_ok() {
+                        deleted += 1;
+                        if recursive && !quiet {
+                            self.outln(io, &format!("Deleted file - {path}"));
+                        }
+                    } else {
+                        self.errln(io, &format!("{path}\nAccess is denied."));
+                    }
+                }
+                i += 1;
+            }
+            if deleted == 0 {
+                // DEL reports a miss but leaves ERRORLEVEL alone, as cmd does.
+                self.errln(io, &format!("Could Not Find {full}"));
+            }
+        }
+        self.ok()
+    }
+
+    fn cmd_ren(&mut self, rest: &str, io: &Io) -> Flow {
+        let w = words(rest);
+        if w.len() != 2 {
+            return self.fail(io, "The syntax of the command is incorrect.");
+        }
+        let full = self.abs(&w[0]);
+        let (dir, pattern) = (winpath::parent(&full), winpath::file_name(&full).to_string());
+        let names =
+            if winpath::has_wildcard(&pattern) { self.matching(&dir, &pattern, None) } else { vec![pattern.clone()] };
+        if names.is_empty() || (!winpath::has_wildcard(&pattern) && self.host.metadata(&full).is_none()) {
+            return self.fail(io, "The system cannot find the file specified.");
+        }
+        let mut failed = false;
+        for name in names {
+            let new_name = rename_with(&name, &w[1]);
+            let target = winpath::join(&dir, &new_name);
+            if self.host.metadata(&target).is_some() || self.host.rename(&winpath::join(&dir, &name), &target).is_err()
+            {
+                self.errln(io, "A duplicate file name exists, or the file\ncannot be found.");
+                failed = true;
+            }
+        }
+        if failed { self.fail(io, "") } else { self.ok() }
+    }
+
+    /// Expands a COPY/MOVE source into files.
+    fn sources(&self, pattern: &str) -> Vec<String> {
+        let full = self.abs(pattern);
+        let name = winpath::file_name(&full).to_string();
+        if winpath::has_wildcard(&name) {
+            let dir = winpath::parent(&full);
+            return self.matching(&dir, &name, Some(false)).into_iter().map(|n| winpath::join(&dir, &n)).collect();
+        }
+        match self.host.metadata(&full) {
+            Some(m) if m.is_dir => {
+                self.matching(&full, "*", Some(false)).into_iter().map(|n| winpath::join(&full, &n)).collect()
+            }
+            Some(_) => vec![full],
+            None => vec![],
+        }
+    }
+
+    fn cmd_copy(&mut self, rest: &str, io: &Io) -> Flow {
+        let (_, mut args) = switches(rest);
+        if args.is_empty() {
+            return self.fail(io, "The syntax of the command is incorrect.");
+        }
+        let dest = if args.len() > 1 { args.pop().unwrap_or_default() } else { ".".into() };
+        let mut files = Vec::new();
+        for a in &args {
+            for part in a.split('+').filter(|p| !p.is_empty()) {
+                let found = self.sources(part);
+                if found.is_empty() {
+                    self.errln(io, "The system cannot find the file specified.");
+                    self.outln(io, "        0 file(s) copied.");
+                    return self.fail(io, "");
+                }
+                files.extend(found);
+            }
+        }
+        let dest_full = self.abs(&dest);
+        let dest_is_dir = self.host.metadata(&dest_full).is_some_and(|m| m.is_dir);
+        let concatenate = !dest_is_dir && (files.len() > 1 || args.iter().any(|a| a.contains('+')));
+        let mut copied = 0;
+        if concatenate {
+            let mut data = Vec::new();
+            for f in &files {
+                data.extend(self.host.read_file(f).unwrap_or_default());
+            }
+            let ok = self.host.create_file(&dest_full, false).and_then(|mut out| out.write_all(&data)).is_ok();
+            copied = ok as usize;
+        } else {
+            for f in &files {
+                let target =
+                    if dest_is_dir { winpath::join(&dest_full, winpath::file_name(f)) } else { dest_full.clone() };
+                if target.eq_ignore_ascii_case(f) {
+                    self.errln(io, "The file cannot be copied onto itself.");
+                    continue;
+                }
+                if self.host.copy_file(f, &target).is_ok() {
+                    copied += 1;
+                }
+            }
+        }
+        self.outln(io, &format!("        {copied} file(s) copied."));
+        if copied == 0 { self.fail(io, "") } else { self.ok() }
+    }
+
+    fn cmd_move(&mut self, rest: &str, io: &Io) -> Flow {
+        let (_, args) = switches(rest);
+        if args.len() != 2 {
+            return self.fail(io, "The syntax of the command is incorrect.");
+        }
+        let src = self.abs(&args[0]);
+        let dest = self.abs(&args[1]);
+        let name = winpath::file_name(&src).to_string();
+        let sources: Vec<String> = if winpath::has_wildcard(&name) {
+            let dir = winpath::parent(&src);
+            self.matching(&dir, &name, None).into_iter().map(|n| winpath::join(&dir, &n)).collect()
+        } else if self.host.metadata(&src).is_some() {
+            vec![src.clone()]
+        } else {
+            vec![]
+        };
+        if sources.is_empty() {
+            return self.fail(io, "The system cannot find the file specified.");
+        }
+        let dest_is_dir = self.host.metadata(&dest).is_some_and(|m| m.is_dir);
+        let mut moved = 0;
+        let mut dirs = false;
+        for s in &sources {
+            dirs |= self.host.metadata(s).is_some_and(|m| m.is_dir);
+            let target = if dest_is_dir { winpath::join(&dest, winpath::file_name(s)) } else { dest.clone() };
+            if self.host.metadata(&target).is_some_and(|m| !m.is_dir) {
+                let _ = self.host.remove_file(&target);
+            }
+            if self.host.rename(s, &target).is_ok() {
+                moved += 1;
+            }
+        }
+        let what = if dirs && sources.len() == 1 { "dir(s)" } else { "file(s)" };
+        self.outln(io, &format!("        {moved} {what} moved."));
+        if moved == 0 { self.fail(io, "") } else { self.ok() }
+    }
+
+    fn cmd_dir(&mut self, rest: &str, io: &Io) -> Flow {
+        let (flags, args) = switches(rest);
+        let bare = flags.iter().any(|f| f == "B");
+        let recursive = flags.iter().any(|f| f == "S");
+        let attr = flags
+            .iter()
+            .find(|f| f.starts_with('A'))
+            .map(|f| f.trim_start_matches('A').trim_start_matches(':').to_string());
+        let target = args.first().cloned().unwrap_or_else(|| ".".into());
+        let mut full = self.abs(&target);
+        let mut pattern = "*".to_string();
+        if !self.host.metadata(&full).is_some_and(|m| m.is_dir) {
+            pattern = winpath::file_name(&full).to_string();
+            full = winpath::parent(&full);
+        }
+        let want = |is_dir: bool, hidden: bool| -> bool {
+            match attr.as_deref() {
+                None => !hidden,
+                Some("") => true,
+                Some(a) if a.contains("-D") => !is_dir,
+                Some(a) if a.contains('D') => is_dir,
+                Some(_) => true,
+            }
+        };
+        let mut dirs = vec![full.clone()];
+        let mut found_any = false;
+        let mut total_files = 0u64;
+        let mut total_bytes = 0u64;
+        let mut i = 0;
+        if !bare {
+            let drive = winpath::drive_of(&full).unwrap_or('C');
+            self.outln(io, &format!(" Volume in drive {drive} has no label."));
+            self.outln(io, " Volume Serial Number is 0000-0000");
+        }
+        while i < dirs.len() {
+            let d = dirs[i].clone();
+            let mut entries = self.host.read_dir(&d).unwrap_or_default();
+            entries.sort_by_key(|e| e.name.to_lowercase());
+            if recursive {
+                dirs.extend(
+                    entries.iter().filter(|e| e.info.is_dir && !e.info.hidden).map(|e| winpath::join(&d, &e.name)),
+                );
+            }
+            let shown: Vec<_> = entries
+                .into_iter()
+                .filter(|e| winpath::wildcard_match(&pattern, &e.name) && want(e.info.is_dir, e.info.hidden))
+                .collect();
+            if shown.is_empty() {
+                i += 1;
+                continue;
+            }
+            found_any = true;
+            if !bare {
+                self.outln(io, "");
+                self.outln(io, &format!(" Directory of {d}"));
+                self.outln(io, "");
+            }
+            let (mut files, mut bytes) = (0u64, 0u64);
+            for e in &shown {
+                if bare {
+                    let line = if recursive { winpath::join(&d, &e.name) } else { e.name.clone() };
+                    self.outln(io, &line);
+                    continue;
+                }
+                let stamp = e.info.modified.map(|t| {
+                    let (h, ampm) = match t.hour {
+                        0 => (12, "AM"),
+                        1..=11 => (t.hour, "AM"),
+                        12 => (12, "PM"),
+                        h => (h - 12, "PM"),
+                    };
+                    format!("{:02}/{:02}/{:04}  {:02}:{:02} {ampm}", t.month, t.day, t.year, h, t.minute)
+                });
+                let stamp = stamp.unwrap_or_else(|| " ".repeat(20));
+                let size =
+                    if e.info.is_dir { "<DIR>         ".to_string() } else { format!("{:>14}", grouped(e.info.size)) };
+                self.outln(io, &format!("{stamp}    {size} {}", e.name));
+                if !e.info.is_dir {
+                    files += 1;
+                    bytes += e.info.size;
+                }
+            }
+            if !bare {
+                self.outln(io, &format!("{:>16} File(s) {:>14} bytes", files, grouped(bytes)));
+            }
+            total_files += files;
+            total_bytes += bytes;
+            i += 1;
+        }
+        if !found_any {
+            return self.fail(io, "File Not Found");
+        }
+        if !bare && recursive {
+            self.outln(io, "");
+            self.outln(io, "     Total Files Listed:");
+            self.outln(io, &format!("{:>16} File(s) {:>14} bytes", total_files, grouped(total_bytes)));
+        }
+        self.ok()
+    }
+
+    fn cmd_path(&mut self, rest: &str, io: &Io) -> Flow {
+        let r = rest.trim_start_matches(is_delim).trim_end();
+        if r.is_empty() {
+            let line = match self.env.get("PATH") {
+                Some(p) => format!("PATH={p}"),
+                None => "No Path".to_string(),
+            };
+            self.outln(io, &line);
+        } else if r == ";" {
+            self.env.remove("PATH");
+        } else {
+            self.env.set("PATH", r);
+        }
+        self.ok()
+    }
+
+    fn cmd_start(&mut self, rest: &str, io: &Io) -> Flow {
+        let mut args = split_batch_args(rest).into_iter().peekable();
+        if args.peek().is_some_and(|a| a.starts_with('"')) {
+            args.next(); // the window title
+        }
+        let mut wait = false;
+        while let Some(a) = args.peek() {
+            if !a.starts_with('/') {
+                break;
+            }
+            let upper = a.to_uppercase();
+            args.next();
+            match upper.as_str() {
+                "/WAIT" => wait = true,
+                "/D" => {
+                    args.next();
+                }
+                _ => {}
+            }
+        }
+        let Some(program) = args.next() else { return self.ok() };
+        let rest_args: Vec<String> = args.collect();
+        let rest_text = format!(" {}", rest_args.join(" "));
+        let bare = strip_quotes(&program).to_string();
+        match self.resolve(&bare) {
+            Some(path) => {
+                let ext = winpath::split_ext(winpath::file_name(&path)).1.to_ascii_lowercase();
+                if ext == ".bat" || ext == ".cmd" {
+                    let comspec = self.env.get("COMSPEC").unwrap_or("cmd").to_string();
+                    let text = format!(" /c {}{rest_text}", crate::argv::quote_arg(&path));
+                    return self.spawn(&comspec, &text, io, wait);
+                }
+                self.spawn(&path, &rest_text, io, wait)
+            }
+            None => self.fail(io, &format!("The system cannot find the file {bare}.")),
+        }
+    }
+}
+
+use std::io::Write as _;
+
+/// The body of a SET assignment: in `"name=value"rest` only what lies between the first and the
+/// last quote counts.
+fn unquote_assignment(r: &str) -> &str {
+    match r.strip_prefix('"') {
+        Some(inner) => match inner.rfind('"') {
+            Some(end) => &inner[..end],
+            None => inner,
+        },
+        None => r,
+    }
+}
+
+/// Applies a REN target pattern to a name: `*` keeps the matching part of the original,
+/// `?` keeps one character.
+fn rename_with(name: &str, pattern: &str) -> String {
+    if !winpath::has_wildcard(pattern) {
+        return pattern.to_string();
+    }
+    let (stem, ext) = winpath::split_ext(name);
+    let (pstem, pext) = winpath::split_ext(pattern);
+    let apply = |orig: &str, pat: &str| -> String {
+        let mut out = String::new();
+        let mut o = orig.chars();
+        for c in pat.chars() {
+            match c {
+                '*' => {
+                    out.extend(o.by_ref());
+                }
+                '?' => {
+                    if let Some(x) = o.next() {
+                        out.push(x);
+                    }
+                }
+                c => {
+                    out.push(c);
+                    o.next();
+                }
+            }
+        }
+        out
+    };
+    let new_stem = apply(stem, pstem);
+    let new_ext = apply(ext.trim_start_matches('.'), pext.trim_start_matches('.'));
+    if new_ext.is_empty() { new_stem } else { format!("{new_stem}.{new_ext}") }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rename_patterns() {
+        assert_eq!(rename_with("a.txt", "*.bak"), "a.bak");
+        assert_eq!(rename_with("report.txt", "new.txt"), "new.txt");
+        assert_eq!(rename_with("file1.log", "????2.*"), "file2.log");
+    }
+
+    #[test]
+    fn quoted_assignment_ignores_text_after_the_last_quote() {
+        assert_eq!(unquote_assignment("\"y=q\"rest"), "y=q");
+        assert_eq!(unquote_assignment("\"a=\"b\" c"), "a=\"b");
+        assert_eq!(unquote_assignment("x=1"), "x=1");
+    }
+
+    #[test]
+    fn thousands_grouping() {
+        assert_eq!(grouped(1234567), "1,234,567");
+        assert_eq!(grouped(12), "12");
+    }
+}
