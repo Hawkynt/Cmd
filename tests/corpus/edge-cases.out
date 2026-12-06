@@ -1,0 +1,11 @@
+loop 1
+out
+[hello ]
+[world]
+ba
+inner 1
+outer 2
+w=a
+w=b
+w=c
+quoted arg and "quoted arg"

@@ -1,0 +1,11 @@
+first
+second
+errorlevel 9009
+block one
+block two
+apple
+banana
+cherry
+needle 
+find errorlevel 1
+read [first]

@@ -9,19 +9,17 @@ trim_trailing_whitespace = true
 indent_style = space
 indent_size = 2
 
-[*.cs]
-# K&R: the opening brace ends the line that opens the block, and else/catch/finally
-# continue the line that closed the previous one. Indentation is the 2 spaces from [*].
-csharp_new_line_before_open_brace = none
-csharp_new_line_before_else = false
-csharp_new_line_before_catch = false
-csharp_new_line_before_finally = false
+[*.rs]
+# rustfmt owns the layout (rustfmt.toml); this only keeps editors in step with it.
+indent_size = 4
 
 [*.{md,markdown}]
 trim_trailing_whitespace = false   # trailing spaces are hard line-breaks
 
-[*.{sln,slnx}]
-indent_style = tab
+# The conformance corpus is byte-exact: trailing spaces and missing final newlines are test data.
+[tests/corpus/**]
+trim_trailing_whitespace = unset
+insert_final_newline = unset
 
 [Makefile]
 indent_style = tab

@@ -1,0 +1,9 @@
+inside 2 x
+outside 1 []
+a 1 0
+b 2 0
+c 3 0
+bang!
+after []
+result 42
+leaked []
