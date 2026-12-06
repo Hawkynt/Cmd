@@ -43,7 +43,9 @@ whitespace and line endings.
 
 The expected output is cmd.exe's. Record it under Wine (`wine cmd /c name.bat`), compare with ours,
 and where the two differ decide which one cmd.exe agrees with. When it is not Wine, add a
-`:: wine-differs: <what>` line, so the oracle skips the case and the reason stays visible.
+`:: wine-differs: <what>` line, so the oracle skips the case and the reason stays visible. When only
+older Wine versions get it wrong, use `:: wine-min: <major> (<what>)` instead: the oracle then still
+checks the case wherever a new enough Wine is installed.
 
 ### The two tiers
 

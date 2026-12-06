@@ -99,6 +99,7 @@ impl DriveMap {
         }
     }
 
+    #[cfg(not(windows))]
     /// True when `text` starts like an absolute path on a mapped drive (`X:\` or `X:/`).
     pub fn is_mapped_absolute(&self, text: &str) -> bool {
         let b = text.as_bytes();
@@ -134,7 +135,12 @@ mod tests {
         std::fs::write(base.join("MixedCase").join("File.TXT"), b"x").unwrap();
         let map = DriveMap::from_env(None);
         let win = format!("{}\\mixedcase\\file.txt", map.to_windows(&base));
-        assert_eq!(map.resolve(&win), Some(base.join("MixedCase").join("File.TXT")));
+        // A case-insensitive filesystem (macOS) accepts the given spelling as it is; either way the
+        // resolved path must reach the file.
+        use std::os::unix::fs::MetadataExt;
+        let resolved = map.resolve(&win).unwrap();
+        let expected = base.join("MixedCase").join("File.TXT");
+        assert_eq!(std::fs::metadata(resolved).unwrap().ino(), std::fs::metadata(expected).unwrap().ino());
         std::fs::remove_dir_all(&base).unwrap();
     }
 }

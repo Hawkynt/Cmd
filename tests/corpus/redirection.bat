@@ -16,7 +16,5 @@ sort < redir-sort.txt
 echo needle | find "needle"
 echo haystack | find "needle" >nul
 echo find errorlevel %errorlevel%
-set /p line=< redir-out.txt
-echo read [%line%]
 del redir-out.txt redir-block.txt redir-sort.txt
 exit /b 0

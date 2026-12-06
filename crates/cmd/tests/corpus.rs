@@ -98,14 +98,31 @@ fn corpus_matches_the_recorded_cmd_behaviour() {
     );
 }
 
-/// The oracle: Wine's cmd (LGPL) must agree with every case not marked `:: wine-differs:`.
+/// The installed Wine's major version (`wine-11.22` → 11).
+fn wine_major() -> Option<u32> {
+    let out = Command::new("wine").arg("--version").output().ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    text.trim().strip_prefix("wine-")?.split(['.', ' ']).next()?.parse().ok()
+}
+
+/// The `:: wine-min: N` of a case: older Wine versions are known to get it wrong.
+fn wine_min(source: &str) -> u32 {
+    source
+        .lines()
+        .find_map(|l| l.trim().strip_prefix(":: wine-min:"))
+        .and_then(|rest| rest.split_whitespace().next()?.parse().ok())
+        .unwrap_or(0)
+}
+
+/// The oracle: Wine's cmd (LGPL) must agree with every case not marked `:: wine-differs:`, and with
+/// the cases marked `:: wine-min: N` when the installed Wine is at least version N.
 #[test]
 #[ignore = "ExternalInterop: needs wine"]
 fn corpus_agrees_with_wine_cmd() {
-    if Command::new("wine").arg("--version").output().is_err() {
+    let Some(major) = wine_major() else {
         eprintln!("wine not installed; skipping the oracle");
         return;
-    }
+    };
     check(
         "oracle",
         |dir, case| {
@@ -118,9 +135,8 @@ fn corpus_agrees_with_wine_cmd() {
             Some((String::from_utf8_lossy(&output.stdout).into_owned(), output.status.code().unwrap_or(-1)))
         },
         |case| {
-            fs::read_to_string(corpus_dir().join(format!("{case}.bat")))
-                .unwrap_or_default()
-                .contains(":: wine-differs:")
+            let source = fs::read_to_string(corpus_dir().join(format!("{case}.bat"))).unwrap_or_default();
+            source.contains(":: wine-differs:") || wine_min(&source) > major
         },
     );
 }

@@ -47,12 +47,10 @@ impl OsHost {
         self.drives.resolve(win).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "unmapped drive"))
     }
 
+    #[cfg(not(windows))]
     /// Turns a Windows-path argument into a host path where that is unambiguous: an absolute path
     /// on a mapped drive always, a relative one with backslashes when it names something that exists.
     fn translate_arg(&self, arg: &str, cwd: &Path) -> String {
-        if cfg!(windows) {
-            return arg.to_string();
-        }
         if self.drives.is_mapped_absolute(arg) {
             if let Some(p) = self.drives.resolve(arg) {
                 let mut s = p.to_string_lossy().into_owned();

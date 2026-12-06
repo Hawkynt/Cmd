@@ -288,7 +288,9 @@ byte for byte (CRLF normalized) and the exit status `name.exit` (0 when absent).
 
 The **oracle** is Wine's `cmd` (LGPL-2.1-or-later): `cargo test -- --ignored` runs every case under
 `wine cmd /c` as well. Where Wine is known to differ from cmd.exe, the case says so in a
-`:: wine-differs: <what>` line and is skipped by the oracle; the recorded output is cmd.exe's.
+`:: wine-differs: <what>` line and is skipped by the oracle; the recorded output is cmd.exe's. Where
+only older Wine versions are wrong, the case says `:: wine-min: <major> (<what>)` and the oracle skips
+it on a Wine older than that.
 
 The `polypiler-*.bat` cases are Polypiler's batch fixtures (`tests/fixtures/batch`, same author,
 LGPL-3.0-or-later), taken over unchanged apart from a `wine-differs` line where needed.

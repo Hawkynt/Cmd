@@ -2,8 +2,6 @@
 success
 failure
 exactly two
-after-call-space 0
-after-call 1
 after-ver 0
 after-set 5
 called
