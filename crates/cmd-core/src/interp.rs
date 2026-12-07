@@ -2,8 +2,8 @@
 //! execution of the tree phase 2 builds.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
-use std::io::{BufRead, Cursor, Write};
+use std::collections::{BTreeMap, HashMap};
+use std::io::{BufRead, Cursor, Read, Write};
 use std::rc::Rc;
 
 use crate::argv::{split_batch_args, split_program_args};
@@ -106,11 +106,14 @@ pub struct Io {
     pub stdin: Source,
     pub stdout: Sink,
     pub stderr: Sink,
+    /// Set inside a pipe whose stages run concurrently: programs are started without waiting and
+    /// collected here, to be waited for once the whole pipe is running.
+    pub background: Option<Rc<RefCell<Vec<ChildId>>>>,
 }
 
 impl Io {
     pub fn console() -> Self {
-        Self { stdin: Source::Console, stdout: Sink::Console, stderr: Sink::ConsoleErr }
+        Self { stdin: Source::Console, stdout: Sink::Console, stderr: Sink::ConsoleErr, background: None }
     }
 }
 
@@ -172,6 +175,13 @@ pub struct Interpreter<H: Host> {
     pub(crate) command_line: String,
     rng: Cell<u32>,
     exit: Option<i32>,
+    /// `ASSOC`: lower-case extension → (extension as set, file type).
+    pub(crate) associations: BTreeMap<String, (String, String)>,
+    /// `FTYPE`: lower-case file type → (file type as set, open command).
+    pub(crate) file_types: BTreeMap<String, (String, String)>,
+    /// A write found the reading end of a pipe closed (the sink's identity): everything writing
+    /// on that side stops until the side ends.
+    broken_pipe: Option<usize>,
 }
 
 impl<H: Host> Interpreter<H> {
@@ -197,7 +207,11 @@ impl<H: Host> Interpreter<H> {
             command_line: options.command_line,
             rng: Cell::new(seed),
             exit: None,
+            associations: BTreeMap::new(),
+            file_types: BTreeMap::new(),
+            broken_pipe: None,
         };
+        crate::builtins::seed_associations(&mut me);
         if me.env.get("PROMPT").is_none() {
             me.env.set("PROMPT", "$P$G");
         }
@@ -510,6 +524,9 @@ impl<H: Host> Interpreter<H> {
 
     /// Executes a node.
     pub fn exec(&mut self, node: &Node, io: &Io) -> Flow {
+        if self.broken_pipe.is_some() {
+            return Flow::Abort;
+        }
         match node {
             Node::Empty => Flow::Next,
             Node::Simple(s) => self.exec_simple(s, io),
@@ -561,23 +578,115 @@ impl<H: Host> Interpreter<H> {
         self.external(name, rest, io, via_call)
     }
 
+    /// `a | b`. Each side runs as a child cmd would: whatever it changes in the environment or the
+    /// current directory is gone afterwards. A side that is a program runs concurrently with the
+    /// other, joined by an OS pipe; two internal sides run one after the other (SPEC §5.2).
     fn exec_pipe(&mut self, a: &Node, b: &Node, io: &Io) -> Flow {
-        // Each side of a pipe runs in a child cmd: whatever it changes in the environment or the
-        // current directory is gone afterwards.
+        let right_runs_alone = self.runs_concurrently(b);
+        let left_runs_alone = !right_runs_alone && self.runs_concurrently(a);
+        if right_runs_alone || left_runs_alone {
+            if let Some((reader, writer)) = self.host.pipe() {
+                return self.exec_pipe_streaming(a, b, io, reader, writer, right_runs_alone);
+            }
+        }
         let buffer = Rc::new(RefCell::new(Vec::new()));
         let left = Io { stdout: Sink::Buffer(buffer.clone()), ..io.clone() };
+        self.run_side(a, &left);
+        let data = std::mem::take(&mut *buffer.borrow_mut());
+        let right = Io { stdin: Source::Bytes(Rc::new(RefCell::new(Cursor::new(data)))), ..io.clone() };
+        self.run_side(b, &right);
+        Flow::Next
+    }
+
+    fn exec_pipe_streaming(
+        &mut self,
+        a: &Node,
+        b: &Node,
+        io: &Io,
+        reader: Source,
+        writer: Sink,
+        right_first: bool,
+    ) -> Flow {
+        // Inside a pipe that is itself running in the background, its children join that list.
+        let children = io.background.clone().unwrap_or_default();
+        let concurrent = Some(children.clone());
+        let right_child;
+        if right_first {
+            // The right side is a program: start it, then let the left side write into it.
+            let first = children.borrow().len();
+            self.run_side(b, &Io { stdin: reader, background: concurrent.clone(), ..io.clone() });
+            right_child = children.borrow().get(first).copied();
+            self.run_side(a, &Io { stdout: writer, background: concurrent, ..io.clone() });
+        } else {
+            // Only the left side is a program: start it, then read its output as it comes.
+            self.run_side(a, &Io { stdout: writer, background: concurrent, ..io.clone() });
+            right_child = None;
+            self.run_side(b, &Io { stdin: reader, background: None, ..io.clone() });
+        }
+        // Every copy of the writing end is gone with the sides' Io; the reader saw its end.
+        if io.background.is_none() {
+            let ids = std::mem::take(&mut *children.borrow_mut());
+            for id in ids {
+                let code = self.host.wait_child(id);
+                if Some(id) == right_child {
+                    self.errorlevel = code;
+                    self.last_code = code;
+                }
+            }
+        }
+        Flow::Next
+    }
+
+    /// Runs one side of a pipe in its own scope. A side whose reader went away stops there; the
+    /// stop ends with the side that was writing into that pipe, not with an inner one.
+    fn run_side(&mut self, node: &Node, io: &Io) {
         let saved = self.snapshot();
-        let flow = self.exec(a, &left);
+        let flow = self.exec(node, io);
         self.restore(saved);
         if let Flow::Exit(_) | Flow::Abort = flow {
             self.last_code = self.errorlevel;
         }
-        let data = std::mem::take(&mut *buffer.borrow_mut());
-        let right = Io { stdin: Source::Bytes(Rc::new(RefCell::new(Cursor::new(data)))), ..io.clone() };
-        let saved = self.snapshot();
-        self.exec(b, &right);
-        self.restore(saved);
-        Flow::Next
+        if let Sink::File(f) = &io.stdout {
+            if self.broken_pipe == Some(sink_id(f)) {
+                self.broken_pipe = None;
+            }
+        }
+    }
+
+    /// True once this side's output has nowhere to go: a filter stops reading.
+    pub(crate) fn output_closed(&self) -> bool {
+        self.broken_pipe.is_some()
+    }
+
+    /// True for a pipe stage that can run while the rest of the pipe runs: a program, or a pipe
+    /// of programs. Built-ins, applets, batch files and blocks run inside this interpreter.
+    fn runs_concurrently(&self, node: &Node) -> bool {
+        match node {
+            Node::Simple(s) => self.is_program(s),
+            Node::Pipe(a, b) => self.runs_concurrently(a) && self.runs_concurrently(b),
+            _ => false,
+        }
+    }
+
+    /// True when a simple command resolves to a program rather than to anything run internally.
+    fn is_program(&self, s: &Simple) -> bool {
+        let text = self.late_expand(&s.text);
+        let ext = self.extensions;
+        let (name, _) = parse::split_command(&text, |n| crate::builtins::is_builtin(n, ext));
+        if name.is_empty() || crate::builtins::is_builtin(name, ext) {
+            return false;
+        }
+        let bare = strip_quotes(name).to_string();
+        if bare.len() == 2 && bare.ends_with(':') {
+            return false;
+        }
+        let found = self.resolve(&bare);
+        let ext = |p: &str| winpath::split_ext(winpath::file_name(p)).1.to_ascii_lowercase();
+        match found {
+            None => false,
+            Some(p) if crate::applets::lookup::<H>(&bare).is_some() => [".exe", ".com"].contains(&ext(&p).as_str()),
+            Some(p) => ![".bat", ".cmd"].contains(&ext(&p).as_str()),
+        }
     }
 
     fn snapshot(&self) -> LocalState {
@@ -933,6 +1042,21 @@ impl<H: Host> Interpreter<H> {
             stderr: io.stderr.clone(),
             wait,
         };
+        if let (Some(children), true) = (&io.background, wait) {
+            match self.host.spawn_background(request) {
+                Ok(id) => {
+                    children.borrow_mut().push(id);
+                    self.errorlevel = 0;
+                    self.last_code = 0;
+                }
+                Err(e) => {
+                    self.errln(io, &format!("{}: {e}", winpath::file_name(path)));
+                    self.errorlevel = 9009;
+                    self.last_code = 9009;
+                }
+            }
+            return Flow::Next;
+        }
         match self.host.spawn(request) {
             Ok(code) => {
                 self.errorlevel = code;
@@ -1087,7 +1211,13 @@ impl<H: Host> Interpreter<H> {
             Sink::ConsoleErr => self.host.console_write(true, data),
             Sink::Null => {}
             Sink::File(f) => {
-                let _ = f.borrow_mut().write_all(data);
+                let result = f.borrow_mut().write_all(data);
+                if let Err(e) = result {
+                    if e.kind() == std::io::ErrorKind::BrokenPipe && self.broken_pipe.is_none() {
+                        self.broken_pipe = Some(sink_id(f));
+                        self.errln_console("The process tried to write to a nonexistent pipe.");
+                    }
+                }
             }
             Sink::Buffer(b) => b.borrow_mut().extend_from_slice(data),
         }
@@ -1112,6 +1242,12 @@ impl<H: Host> Interpreter<H> {
         self.host.console_write(true, format!("{text}{nl}").as_bytes());
     }
 
+    /// True when stdin delivers its lines as they are produced (a pipe or the console), so a
+    /// filter should answer line by line rather than read everything first.
+    pub(crate) fn stdin_streams(&self, io: &Io) -> bool {
+        matches!(io.stdin, Source::Stream(_) | Source::Console | Source::Bytes(_))
+    }
+
     /// Reads one line from a command's stdin.
     pub(crate) fn read_line(&mut self, io: &Io) -> Option<String> {
         match &io.stdin {
@@ -1122,14 +1258,8 @@ impl<H: Host> Interpreter<H> {
                 let text = decode(&data);
                 text.lines().next().map(str::to_string)
             }
-            Source::Bytes(cursor) => {
-                let mut line = String::new();
-                let n = cursor.borrow_mut().read_line(&mut line).ok()?;
-                if n == 0 {
-                    return None;
-                }
-                Some(line.trim_end_matches(['\r', '\n']).to_string())
-            }
+            Source::Bytes(cursor) => read_one_line(&mut *cursor.borrow_mut()),
+            Source::Stream(stream) => read_one_line(&mut *stream.borrow_mut()),
         }
     }
 
@@ -1146,6 +1276,11 @@ impl<H: Host> Interpreter<H> {
                 text
             }
             Source::Null => String::new(),
+            Source::Stream(stream) => {
+                let mut data = Vec::new();
+                let _ = stream.borrow_mut().read_to_end(&mut data);
+                decode(&data)
+            }
             Source::Console => {
                 let mut text = String::new();
                 while let Some(line) = self.host.console_read_line() {
@@ -1457,6 +1592,26 @@ fn compare(l: &str, op: CmpOp, r: &str, ignore_case: bool) -> bool {
         CmpOp::Gtr => ord == Greater,
         CmpOp::Geq => ord != Less,
     }
+}
+
+/// One line from a reader, without its line ending; `None` at the end. Bytes that are not UTF-8
+/// are read as Latin-1, as everywhere else.
+fn read_one_line(reader: &mut dyn BufRead) -> Option<String> {
+    let mut line = Vec::new();
+    match reader.read_until(b'\n', &mut line) {
+        Ok(0) | Err(_) => None,
+        Ok(_) => {
+            while line.last().is_some_and(|b| *b == b'\n' || *b == b'\r') {
+                line.pop();
+            }
+            Some(decode(&line))
+        }
+    }
+}
+
+/// The identity of a shared file, to tell which pipe broke.
+fn sink_id(f: &SharedFile) -> usize {
+    Rc::as_ptr(f) as *const () as usize
 }
 
 #[cfg(test)]

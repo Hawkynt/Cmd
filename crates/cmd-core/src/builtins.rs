@@ -3,19 +3,21 @@
 use crate::argv::split_batch_args;
 use crate::arith::{self, ArithVars};
 use crate::expand;
-use crate::host::Host;
+use crate::host::{Host, LinkKind};
 use crate::interp::{Dialect, Flow, Interpreter, Io, parse_int, strip_quotes};
 use crate::parse::is_delim;
 use crate::winpath;
 
 const BUILTINS: &[&str] = &[
-    "BREAK", "CALL", "CD", "CHDIR", "CHCP", "CLS", "COLOR", "COPY", "DATE", "DEL", "DIR", "ECHO", "ENDLOCAL", "ERASE",
-    "EXIT", "FOR", "GOTO", "IF", "MD", "MKDIR", "MOVE", "PATH", "PAUSE", "POPD", "PROMPT", "PUSHD", "RD", "REM", "REN",
-    "RENAME", "RMDIR", "SET", "SETLOCAL", "SHIFT", "START", "TIME", "TITLE", "TYPE", "VER", "VERIFY", "VOL",
+    "ASSOC", "DPATH", "FTYPE", "MKLINK", "BREAK", "CALL", "CD", "CHDIR", "CHCP", "CLS", "COLOR", "COPY", "DATE", "DEL",
+    "DIR", "ECHO", "ENDLOCAL", "ERASE", "EXIT", "FOR", "GOTO", "IF", "MD", "MKDIR", "MOVE", "PATH", "PAUSE", "POPD",
+    "PROMPT", "PUSHD", "RD", "REM", "REN", "RENAME", "RMDIR", "SET", "SETLOCAL", "SHIFT", "START", "TIME", "TITLE",
+    "TYPE", "VER", "VERIFY", "VOL",
 ];
 
 /// Commands that exist only with command extensions (cmd.exe), not in COMMAND.COM.
-const EXTENSION_ONLY: &[&str] = &["COLOR", "ENDLOCAL", "POPD", "PUSHD", "SETLOCAL", "START", "TITLE", "CHDIR"];
+const EXTENSION_ONLY: &[&str] =
+    &["ASSOC", "DPATH", "FTYPE", "MKLINK", "COLOR", "ENDLOCAL", "POPD", "PUSHD", "SETLOCAL", "START", "TITLE", "CHDIR"];
 
 /// True when `name` is an internal command.
 pub fn is_builtin(name: &str, extensions: bool) -> bool {
@@ -44,7 +46,7 @@ fn switches(rest: &str) -> (Vec<String>, Vec<String>) {
 }
 
 /// Formats a byte count with thousands separators, as DIR prints it.
-fn grouped(n: u64) -> String {
+pub(crate) fn grouped(n: u64) -> String {
     let s = n.to_string();
     let mut out = String::new();
     for (i, c) in s.chars().enumerate() {
@@ -156,7 +158,12 @@ impl<H: Host> Interpreter<H> {
                 }
                 _ => self.fail(io, "Must specify ON or OFF."),
             },
-            "PATH" => self.cmd_path(rest, io),
+            "PATH" => self.cmd_path_like("PATH", "No Path", rest, io),
+            // cmd's message for an undefined DPATH is assumed to follow PATH's ("No Path").
+            "DPATH" => self.cmd_path_like("DPATH", "No DPath", rest, io),
+            "ASSOC" => self.cmd_assoc(rest, io, false),
+            "FTYPE" => self.cmd_assoc(rest, io, true),
+            "MKLINK" => self.cmd_mklink(rest, io),
             "PROMPT" => {
                 let p = rest.trim_start_matches(is_delim);
                 self.env.set("PROMPT", if p.is_empty() { "$P$G" } else { p });
@@ -830,20 +837,122 @@ impl<H: Host> Interpreter<H> {
         self.ok()
     }
 
-    fn cmd_path(&mut self, rest: &str, io: &Io) -> Flow {
+    /// `PATH` and `DPATH`: show, set, or clear (`;`) a search-path variable.
+    fn cmd_path_like(&mut self, var: &str, none: &str, rest: &str, io: &Io) -> Flow {
+        // `;` is a delimiter, but `PATH ;` alone means "clear".
+        if rest.trim() == ";" {
+            self.env.remove(var);
+            return self.ok();
+        }
         let r = rest.trim_start_matches(is_delim).trim_end();
         if r.is_empty() {
-            let line = match self.env.get("PATH") {
-                Some(p) => format!("PATH={p}"),
-                None => "No Path".to_string(),
+            let line = match self.env.get(var) {
+                Some(p) => format!("{var}={p}"),
+                None => none.to_string(),
             };
             self.outln(io, &line);
         } else if r == ";" {
-            self.env.remove("PATH");
+            self.env.remove(var);
         } else {
-            self.env.set("PATH", r);
+            self.env.set(var, r);
         }
         self.ok()
+    }
+
+    /// `ASSOC [.ext[=[type]]]` and `FTYPE [type[=[command]]]`: list, show, set or delete. The
+    /// tables live in the session; there is no registry behind them.
+    fn cmd_assoc(&mut self, rest: &str, io: &Io, file_types: bool) -> Flow {
+        let r = rest.trim_matches(|c: char| c == ' ' || c == '\t');
+        let table = if file_types { &self.file_types } else { &self.associations };
+        if r.is_empty() {
+            let lines: Vec<String> = table.values().map(|(k, v)| format!("{k}={v}")).collect();
+            for l in lines {
+                self.outln(io, &l);
+            }
+            return self.ok();
+        }
+        let (key, value) = match r.split_once('=') {
+            Some((k, v)) => (k.trim_end(), Some(v)),
+            None => (r, None),
+        };
+        let lower = key.to_lowercase();
+        let table = if file_types { &mut self.file_types } else { &mut self.associations };
+        match value {
+            Some("") => {
+                table.remove(&lower);
+                self.ok()
+            }
+            Some(v) => {
+                table.insert(lower, (key.to_string(), v.to_string()));
+                self.outln(io, &format!("{key}={v}"));
+                self.ok()
+            }
+            None => match table.get(&lower).cloned() {
+                Some((k, v)) => {
+                    self.outln(io, &format!("{k}={v}"));
+                    self.ok()
+                }
+                None if file_types => {
+                    self.errln(io, &format!("File type '{key}' not found or no open command associated with it."));
+                    self.last_code = 2;
+                    self.errorlevel = 2;
+                    Flow::Next
+                }
+                None => self.fail(io, &format!("File association not found for extension {key}")),
+            },
+        }
+    }
+
+    /// `MKLINK [[/D] | [/H] | [/J]] link target`
+    fn cmd_mklink(&mut self, rest: &str, io: &Io) -> Flow {
+        let mut kind = LinkKind::File;
+        let mut names = Vec::new();
+        for w in split_batch_args(rest) {
+            match w.to_uppercase().as_str() {
+                "/D" => kind = LinkKind::Directory,
+                "/H" => kind = LinkKind::Hard,
+                "/J" => kind = LinkKind::Junction,
+                s if s.starts_with('/') => return self.fail(io, "The syntax of the command is incorrect."),
+                _ => names.push(strip_quotes(&w).into_owned()),
+            }
+        }
+        let [link, target] = names.as_slice() else {
+            return self.fail(io, "The syntax of the command is incorrect.");
+        };
+        let link_path = self.abs(link);
+        if self.host.metadata(&link_path).is_some() {
+            return self.fail(io, "Cannot create a file when that file already exists.");
+        }
+        // A symbolic link keeps its target as written; a hard link and a junction name an
+        // existing file or directory.
+        let host_target = match kind {
+            LinkKind::File | LinkKind::Directory => target.clone(),
+            LinkKind::Hard | LinkKind::Junction => {
+                let t = self.abs(target);
+                if self.host.metadata(&t).is_none() {
+                    return self.fail(io, "The system cannot find the file specified.");
+                }
+                t
+            }
+        };
+        match self.host.create_link(&link_path, &host_target, kind) {
+            Ok(()) => {
+                let what = match kind {
+                    LinkKind::File | LinkKind::Directory => "symbolic link",
+                    LinkKind::Hard => "Hardlink",
+                    LinkKind::Junction => "Junction",
+                };
+                self.outln(io, &format!("{what} created for {link} <<===>> {target}"));
+                self.ok()
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                self.fail(io, "Cannot create a file when that file already exists.")
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                self.fail(io, "You do not have sufficient privilege to perform this operation.")
+            }
+            Err(_) => self.fail(io, "The system cannot find the path specified."),
+        }
     }
 
     fn cmd_start(&mut self, rest: &str, io: &Io) -> Flow {
@@ -931,6 +1040,14 @@ fn rename_with(name: &str, pattern: &str) -> String {
     let new_stem = apply(stem, pstem);
     let new_ext = apply(ext.trim_start_matches('.'), pext.trim_start_matches('.'));
     if new_ext.is_empty() { new_stem } else { format!("{new_stem}.{new_ext}") }
+}
+
+/// The associations cmd itself relies on, present on every Windows installation.
+pub(crate) fn seed_associations<H: Host>(me: &mut Interpreter<H>) {
+    for (ext, file_type) in [(".bat", "batfile"), (".cmd", "cmdfile"), (".com", "comfile"), (".exe", "exefile")] {
+        me.associations.insert(ext.to_string(), (ext.to_string(), file_type.to_string()));
+        me.file_types.insert(file_type.to_string(), (file_type.to_string(), "\"%1\" %*".to_string()));
+    }
 }
 
 #[cfg(test)]

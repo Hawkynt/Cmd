@@ -2,6 +2,12 @@
 //! Unix tools (`find`, `sort`, `timeout`, …). Called by their Windows name, the applet runs instead
 //! of the Unix program; a real `.exe`, `.com`, `.bat` or `.cmd` of that name found first still wins.
 
+mod choice;
+mod ping;
+mod robocopy;
+mod tasklist;
+mod xcopy;
+
 use crate::argv::split_program_args;
 use crate::host::Host;
 use crate::interp::{Flow, Interpreter, Io};
@@ -21,38 +27,63 @@ pub fn lookup<H: Host>(name: &str) -> Option<Applet<H>> {
         "more" => more,
         "where" => where_,
         "timeout" => timeout,
+        "choice" => choice::choice,
+        "xcopy" => xcopy::xcopy,
+        "robocopy" => robocopy::robocopy,
+        "tasklist" => tasklist::tasklist,
+        "ping" => ping::ping,
         _ => return None,
     })
 }
 
-fn done<H: Host>(me: &mut Interpreter<H>, code: i32) -> Flow {
+pub(crate) fn done<H: Host>(me: &mut Interpreter<H>, code: i32) -> Flow {
     me.errorlevel = code;
     me.last_code = code;
     Flow::Next
 }
 
-/// The input of a filter: the named files, or stdin.
-fn inputs<H: Host>(
-    me: &mut Interpreter<H>,
-    files: &[String],
-    io: &Io,
-) -> Result<Vec<(Option<String>, String)>, String> {
+/// One input of a filter: a named file, read whole, or stdin, read line by line as it arrives
+/// when it is a pipe or the console.
+struct Input {
+    name: Option<String>,
+    lines: Option<std::vec::IntoIter<String>>,
+}
+
+impl Input {
+    fn of_text(name: Option<String>, text: &str) -> Self {
+        Self { name, lines: Some(text.lines().map(str::to_string).collect::<Vec<_>>().into_iter()) }
+    }
+
+    /// The next line; `None` at the end, or once the filter's own output has nowhere to go.
+    fn next<H: Host>(&mut self, me: &mut Interpreter<H>, io: &Io) -> Option<String> {
+        if me.output_closed() {
+            return None;
+        }
+        match &mut self.lines {
+            Some(lines) => lines.next(),
+            None => me.read_line(io),
+        }
+    }
+}
+
+/// The inputs of a filter: the named files, or stdin.
+fn inputs<H: Host>(me: &mut Interpreter<H>, files: &[String], io: &Io) -> Result<Vec<Input>, String> {
     if files.is_empty() {
-        return Ok(vec![(None, me.read_all(io))]);
+        if me.stdin_streams(io) {
+            return Ok(vec![Input { name: None, lines: None }]);
+        }
+        let text = me.read_all(io);
+        return Ok(vec![Input::of_text(None, &text)]);
     }
     let mut out = Vec::new();
     for f in files {
         let path = me.abs(f);
         match me.host.read_file(&path) {
-            Ok(data) => out.push((Some(f.to_uppercase()), crate::interp::decode(&data))),
+            Ok(data) => out.push(Input::of_text(Some(f.to_uppercase()), &crate::interp::decode(&data))),
             Err(_) => return Err(f.clone()),
         }
     }
     Ok(out)
-}
-
-fn lines(text: &str) -> std::str::Lines<'_> {
-    text.lines()
 }
 
 /// `FIND [/V] [/C] [/N] [/I] "string" [files]`
@@ -84,30 +115,28 @@ fn find<H: Host>(me: &mut Interpreter<H>, rest: &str, io: &Io) -> Flow {
     };
     let needle_cmp = if ci { needle.to_lowercase() } else { needle.clone() };
     let mut any = false;
-    for (name, text) in sources {
-        let mut hits = Vec::new();
-        for (i, line) in lines(&text).enumerate() {
-            let hay = if ci { line.to_lowercase() } else { line.to_string() };
+    for mut input in sources {
+        if let (Some(n), false) = (&input.name, count) {
+            me.outln(io, "");
+            me.outln(io, &format!("---------- {n}"));
+        }
+        let mut hits = 0;
+        let mut i = 0;
+        while let Some(line) = input.next(me, io) {
+            i += 1;
+            let hay = if ci { line.to_lowercase() } else { line.clone() };
             if hay.contains(&needle_cmp) != invert {
-                hits.push(if number { format!("[{}]{line}", i + 1) } else { line.to_string() });
+                hits += 1;
+                if !count {
+                    me.outln(io, &if number { format!("[{i}]{line}") } else { line });
+                }
             }
         }
-        any |= !hits.is_empty();
-        match (&name, count) {
-            (Some(n), true) => me.outln(io, &format!("---------- {n}: {}", hits.len())),
-            (None, true) => me.outln(io, &hits.len().to_string()),
-            (Some(n), false) => {
-                me.outln(io, "");
-                me.outln(io, &format!("---------- {n}"));
-                for h in hits {
-                    me.outln(io, &h);
-                }
-            }
-            (None, false) => {
-                for h in hits {
-                    me.outln(io, &h);
-                }
-            }
+        any |= hits > 0;
+        match (&input.name, count) {
+            (Some(n), true) => me.outln(io, &format!("---------- {n}: {hits}")),
+            (None, true) => me.outln(io, &hits.to_string()),
+            _ => {}
         }
     }
     done(me, if any { 0 } else { 1 })
@@ -189,26 +218,28 @@ fn findstr<H: Host>(me: &mut Interpreter<H>, rest: &str, io: &Io) -> Flow {
     };
     let many = sources.len() > 1;
     let mut any = false;
-    for (name, text) in sources {
-        for (i, line) in lines(&text).enumerate() {
-            if matcher(line) == invert {
+    for mut input in sources {
+        let mut i = 0;
+        while let Some(line) = input.next(me, io) {
+            i += 1;
+            if matcher(&line) == invert {
                 continue;
             }
             any = true;
             if names_only {
-                if let Some(n) = &name {
+                if let Some(n) = &input.name {
                     me.outln(io, n);
                 }
                 break;
             }
             let mut out = String::new();
             if many {
-                out.push_str(&format!("{}:", name.as_deref().unwrap_or("")));
+                out.push_str(&format!("{}:", input.name.as_deref().unwrap_or("")));
             }
             if number {
-                out.push_str(&format!("{}:", i + 1));
+                out.push_str(&format!("{i}:"));
             }
-            out.push_str(line);
+            out.push_str(&line);
             me.outln(io, &out);
         }
     }
@@ -323,8 +354,12 @@ fn sort<H: Host>(me: &mut Interpreter<H>, rest: &str, io: &Io) -> Flow {
             return done(me, 1);
         }
     };
-    let mut all: Vec<String> =
-        sources.iter().flat_map(|(_, t)| lines(t).map(str::to_string).collect::<Vec<_>>()).collect();
+    let mut all: Vec<String> = Vec::new();
+    for mut input in sources {
+        while let Some(line) = input.next(me, io) {
+            all.push(line);
+        }
+    }
     all.sort_by_key(|l| l.to_lowercase());
     if reverse {
         all.reverse();
@@ -340,9 +375,9 @@ fn more<H: Host>(me: &mut Interpreter<H>, rest: &str, io: &Io) -> Flow {
     let files: Vec<String> = split_program_args(rest).into_iter().filter(|a| !a.starts_with('/')).collect();
     match inputs(me, &files, io) {
         Ok(sources) => {
-            for (_, t) in sources {
-                for l in lines(&t) {
-                    me.outln(io, l);
+            for mut input in sources {
+                while let Some(line) = input.next(me, io) {
+                    me.outln(io, &line);
                 }
             }
             done(me, 0)

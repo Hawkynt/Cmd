@@ -1,0 +1,11 @@
+symbolic link created for link.txt <<===>> target.txt
+hi
+el=1
+Hardlink created for hard.txt <<===>> target.txt
+hi
+symbolic link created for dlink <<===>> dir1
+in
+Junction created for jlink <<===>> dir1
+in
+el=1
+el=1

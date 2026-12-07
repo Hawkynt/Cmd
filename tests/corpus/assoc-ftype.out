@@ -1,0 +1,11 @@
+.bat=batfile
+el=1
+.zzq=zzqfile
+el=0
+.zzq=zzqfile
+batfile="%1" %*
+el=2
+zzqfile=notepad "%1"
+zzqfile=notepad "%1"
+el=2
+.cmd=cmdfile

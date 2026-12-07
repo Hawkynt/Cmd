@@ -1,0 +1,11 @@
+[Y,N]?N
+el=2
+Pick one [A,B,C]?B
+el=2
+X
+el=1
+[Y,N]?N
+el=2
+[Y,N]?el=255
+[X,Y,Z]?Z
+el=3
