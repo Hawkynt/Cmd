@@ -1,13 +1,13 @@
 @echo off
 echo hi | clip
 echo el %errorlevel%
-doskey ls=dir /b $*
+doskey ls=dir /b $* 2>&1
 echo el %errorlevel%
-doskey a=echo one $T echo two
-doskey /macros
-doskey /macros:all
+doskey a=echo one $T echo two 2>&1
+doskey /macros 2>&1
+doskey /macros:all 2>&1
 echo el %errorlevel%
-mode xyz
+mode xyz 2>&1
 echo el %errorlevel%
-mode con: rate=32 delay=1
+mode con: rate=32 delay=1 2>&1
 echo el %errorlevel%

@@ -7,23 +7,23 @@ echo old>dst\a.txt
 echo old>dst\sub\a.txt
 subst R: .
 pushd R:\
-replace src\*.txt dst
+replace src\*.txt dst 2>&1
 echo el %errorlevel%
 type dst\a.txt
-replace src\*.txt dst /a
+replace src\*.txt dst /a 2>&1
 echo el %errorlevel%
 dir /b dst
-replace src\a.txt dst /s
+replace src\a.txt dst /s 2>&1
 echo el %errorlevel%
-replace src\none.txt dst
+replace src\none.txt dst 2>&1
 echo el %errorlevel%
-replace src\*.txt nodir
+replace src\*.txt nodir 2>&1
 echo el %errorlevel%
-replace src\*.txt dst /a /s
+replace src\*.txt dst /a /s 2>&1
 echo el %errorlevel%
-replace src\*.txt dst /x
+replace src\*.txt dst /x 2>&1
 echo el %errorlevel%
-replace
+replace 2>&1
 echo el %errorlevel%
 popd
 subst R: /d
