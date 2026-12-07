@@ -1,10 +1,12 @@
 //! `cmd`: the command line of cmd.exe, plus `cmd script.bat args…` for running a batch file
 //! directly. Started as `command` (or `command.com`) it behaves like COMMAND.COM.
 
+mod console;
 mod dosattrib;
 mod drives;
 mod formatting;
 mod keys;
+mod lineedit;
 mod media;
 mod mkfs;
 mod os_host;
@@ -61,8 +63,64 @@ fn main() {
     std::process::exit(worker.join().unwrap_or(255));
 }
 
+/// How a parent cmd hands this interpreter its raw command line on a host whose processes get split
+/// arguments (see `OsHost::start`): `cmd --raw-args "<line>"`.
+pub const RAW_ARGS: &str = "--raw-args";
+
+/// The words of a raw command line (quotes group and are dropped) with where each ends in it.
+fn raw_words(line: &str) -> Vec<(String, usize, usize)> {
+    let mut words = Vec::new();
+    let mut chars = line.char_indices().peekable();
+    loop {
+        while chars.next_if(|(_, c)| c.is_whitespace()).is_some() {}
+        let Some(&(start, _)) = chars.peek() else { break };
+        let (mut word, mut quoted, mut end) = (String::new(), false, line.len());
+        while let Some(&(i, c)) = chars.peek() {
+            if c.is_whitespace() && !quoted {
+                end = i;
+                break;
+            }
+            chars.next();
+            if c == '"' {
+                quoted = !quoted;
+            } else {
+                word.push(c);
+            }
+        }
+        words.push((word, start, end));
+    }
+    words
+}
+
 fn run() -> i32 {
-    let argv: Vec<String> = std::env::args().collect();
+    let mut argv: Vec<String> = std::env::args().collect();
+    // With a raw command line the switches come from its words, and /C, /K or a script take the rest
+    // of the line exactly as written, as cmd.exe takes it.
+    let mut raw: Option<(String, Vec<(usize, usize)>)> = None;
+    if argv.len() == 3 && argv[1] == RAW_ARGS {
+        let line = argv.pop().expect("three arguments");
+        argv.truncate(1);
+        let words = raw_words(&line);
+        argv.extend(words.iter().map(|(w, _, _)| w.clone()));
+        let spans = std::iter::once((0, 0)).chain(words.iter().map(|&(_, s, e)| (s, e))).collect();
+        raw = Some((line, spans));
+    }
+    // The text after argument `i`, and argument `i` itself from byte `skip` on.
+    let tail = |argv: &[String], i: usize| match &raw {
+        Some((line, spans)) => line[spans[i].1..].trim_start().to_string(),
+        None => join_args(&argv[i + 1..]),
+    };
+    let from = |argv: &[String], i: usize, skip: usize| match &raw {
+        Some((line, spans)) => line[spans[i].0 + skip..].to_string(),
+        None => {
+            let mut text = argv[i][skip..].to_string();
+            if i + 1 < argv.len() {
+                text.push(' ');
+                text.push_str(&join_args(&argv[i + 1..]));
+            }
+            text
+        }
+    };
     let name = argv
         .first()
         .map(|a| Path::new(a).file_stem().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default())
@@ -79,7 +137,7 @@ fn run() -> i32 {
     while i < argv.len() {
         let a = &argv[i];
         let upper = a.to_uppercase();
-        let rest = || join_args(&argv[i + 1..]);
+        let rest = || tail(&argv, i);
         match upper.as_str() {
             "/C" | "-C" => {
                 mode = Mode::Run(rest());
@@ -119,17 +177,12 @@ fn run() -> i32 {
             }
             _ if upper.starts_with("/C") && upper.len() > 2 => {
                 // `/Cecho hi`
-                let mut cmd = a[2..].to_string();
-                if i + 1 < argv.len() {
-                    cmd.push(' ');
-                    cmd.push_str(&rest());
-                }
-                mode = Mode::Run(cmd);
+                mode = Mode::Run(from(&argv, i, 2));
                 break;
             }
             _ if a.starts_with('/') && a.len() <= 6 && !Path::new(a).exists() => {} // /D /A /U /S /T:fg …
             _ => {
-                mode = Mode::Script(a.clone(), join_args(&argv[i + 1..]));
+                mode = Mode::Script(a.clone(), tail(&argv, i));
                 break;
             }
         }
@@ -150,6 +203,7 @@ fn run() -> i32 {
     match mode {
         Mode::Run(line) => interp.run_line(&strip_outer_quotes(&line)),
         Mode::Keep(line) => {
+            survive_interrupts();
             interp.run_line(&strip_outer_quotes(&line));
             match interp.exit_requested() {
                 Some(code) => code,
@@ -174,6 +228,7 @@ fn run() -> i32 {
             interp.boot(&config)
         }
         Mode::Interactive => {
+            survive_interrupts();
             if interp.host_is_interactive() {
                 println!("{}\n(c) Hawkynt. Licensed under LGPL-3.0-or-later.", interp.version_banner());
             }
@@ -232,6 +287,20 @@ fn strip_outer_quotes(line: &str) -> String {
     line.to_string()
 }
 
+/// Ctrl+C ends the program running in the foreground, not the interactive shell: the shell takes
+/// SIGINT with a handler that does nothing. A handler, unlike ignoring the signal, is reset when a
+/// child program starts, so the child still stops.
+fn survive_interrupts() {
+    #[cfg(unix)]
+    {
+        extern "C" fn nothing(_: libc::c_int) {}
+        // SAFETY: installs an async-signal-safe handler that touches nothing.
+        unsafe {
+            libc::signal(libc::SIGINT, nothing as extern "C" fn(libc::c_int) as libc::sighandler_t);
+        }
+    }
+}
+
 /// The process environment, with the variables batch files expect from Windows.
 fn initial_environment(drives: &DriveMap) -> Environment {
     let mut env = Environment::from_pairs(std::env::vars());
@@ -271,6 +340,17 @@ fn initial_environment(drives: &DriveMap) -> Environment {
     for (k, v) in defaults {
         if env.get(k).is_none() {
             env.set(k, &v);
+        }
+    }
+    // What SETX saved reaches a new session, as a new process on Windows gets it from the
+    // registry; what the inherited environment already has wins, so a child keeps its parent's.
+    if let Some(text) = os_host::registry_file().and_then(|f| std::fs::read_to_string(f).ok()) {
+        let registry = cmd_core::registry::Registry::from_reg(&text);
+        let saved = cmd_core::registry::saved_environment(&registry, |n| env.get(n).map(str::to_string));
+        for (k, v) in saved {
+            if env.get(&k).is_none() {
+                env.set(&k, &v);
+            }
         }
     }
     env

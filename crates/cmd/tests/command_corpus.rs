@@ -40,6 +40,21 @@ fn diff(want: &str, got: &str) -> String {
         .collect()
 }
 
+/// Line ends as LF: MS-DOS ends lines with CR LF, some of its programs with CR CR LF (MSCDEX).
+fn lf(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for line in text.split_inclusive('\n') {
+        match line.strip_suffix('\n') {
+            Some(body) => {
+                out.push_str(body.trim_end_matches('\r'));
+                out.push('\n');
+            }
+            None => out.push_str(line),
+        }
+    }
+    out
+}
+
 fn check(run: impl Fn(&str) -> Option<String>) {
     let mut failures = Vec::new();
     let cases = cases();
@@ -47,7 +62,7 @@ fn check(run: impl Fn(&str) -> Option<String>) {
     for case in &cases {
         let Some(out) = run(case) else { return };
         let want = fs::read_to_string(corpus_dir().join(format!("{case}.out"))).unwrap_or_default();
-        let out = out.replace("\r\n", "\n");
+        let out = lf(&out);
         if out != want {
             failures.push(format!("--- {case}\n{}", diff(&want, &out)));
         }
@@ -87,6 +102,8 @@ fn command_corpus_matches_ms_dos() {
         let out = Command::new(&command)
             .args(["/c", "TEST.BAT"])
             .current_dir(&dir)
+            .env("CMD_REGISTRY", dir.join("registry.reg"))
+            .env("CMD_CLIPBOARD", dir.join("clipboard.txt"))
             .stdin(std::process::Stdio::null())
             .output()
             .expect("run command");
@@ -95,8 +112,9 @@ fn command_corpus_matches_ms_dos() {
 }
 
 /// The oracle: MS-DOS itself, booted in QEMU from the disk image `CMD_DOS_IMAGE` (a raw image of a
-/// hard disk with MS-DOS installed in its first partition; not shipped, see spec §9). Each case is
-/// copied to `C:\T\TEST.BAT` with mtools, `AUTOEXEC.BAT` runs `COMMAND /C TEST.BAT > OUT.TXT`, and
+/// hard disk with MS-DOS installed in its first partition; not shipped, see spec §9), with ANSI.SYS
+/// loaded as a DOS box on a capable terminal has it. Each case is copied to `C:\T\TEST.BAT` with
+/// mtools, `AUTOEXEC.BAT` runs `COMMAND /C TEST.BAT > OUT.TXT`, and
 /// the output is read back once `DONE.TXT` appears. With `CORPUS_RECORD` set, the outputs are
 /// written there. Needs `qemu-system-i386` (or `CMD_QEMU`) and mtools.
 #[test]
@@ -139,12 +157,16 @@ fn run_in_dos(image: &Path, qemu: &str, case: &str) -> String {
     };
     let crlf = |text: &str| text.lines().map(|l| format!("{l}\r\n")).collect::<String>();
     mtools("mmd", &["c:/T"]);
+    let config = String::from_utf8_lossy(&mtools("mtype", &["c:/CONFIG.SYS"]).stdout).replace("\r\n", "\n");
     let put = |name: &str, text: String| {
         let local = work.join(name.replace('/', "_"));
         fs::write(&local, text).expect("stage");
         mtools("mcopy", &["-o", &local.to_string_lossy(), &format!("c:/{name}")]);
     };
     let source = |p: &Path| fs::read_to_string(p).expect("case");
+    if !config.to_ascii_uppercase().contains("ANSI.SYS") {
+        put("CONFIG.SYS", crlf(&format!("{config}DEVICE=C:\\DOS\\ANSI.SYS\n")));
+    }
     put("T/TEST.BAT", crlf(&source(&corpus_dir().join(format!("{case}.bat")))));
     for h in helpers() {
         let name = h.file_name().expect("name").to_string_lossy().to_uppercase();
@@ -170,5 +192,5 @@ fn run_in_dos(image: &Path, qemu: &str, case: &str) -> String {
     let _ = vm.wait();
     let out = mtools("mtype", &["c:/T/OUT.TXT"]).stdout;
     let _ = fs::remove_dir_all(&work);
-    String::from_utf8_lossy(&out).replace("\r\n", "\n")
+    lf(&String::from_utf8_lossy(&out))
 }

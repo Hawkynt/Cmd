@@ -205,6 +205,8 @@ pub struct Interpreter<H: Host> {
     /// A write found the reading end of a pipe closed (the sink's identity): everything writing
     /// on that side stops until the side ends.
     broken_pipe: Option<usize>,
+    /// What the resident programs (`SHARE`, `APPEND`, `DOSKEY`, …) and `MODE` were told.
+    pub(crate) residents: crate::applets::Residents,
 }
 
 impl<H: Host> Interpreter<H> {
@@ -237,6 +239,7 @@ impl<H: Host> Interpreter<H> {
             associations: BTreeMap::new(),
             file_types: BTreeMap::new(),
             broken_pipe: None,
+            residents: Default::default(),
         };
         crate::builtins::seed_associations(&mut me);
         if me.env.get("PROMPT").is_none() {
@@ -319,7 +322,7 @@ impl<H: Host> Interpreter<H> {
                 let prompt = format!("{}{}", self.host.newline(), self.render_prompt());
                 self.host.console_write(false, prompt.as_bytes());
             }
-            let Some(mut text) = self.host.console_read_line() else { break };
+            let Some(mut text) = self.host.console_edit_line(&self.cwd) else { break };
             while parse::parse_line(&expand::percent(&text, false, self)) == Err(ParseError::Incomplete) {
                 self.host.console_write(false, b"More? ");
                 match self.host.console_read_line() {
@@ -330,9 +333,13 @@ impl<H: Host> Interpreter<H> {
                     None => break,
                 }
             }
-            self.run_line(&text);
-            if let Some(code) = self.exit {
-                return code;
+            // DOSKEY macros apply to what is typed at the prompt only.
+            let lines = crate::applets::expand_macro(&self.residents.macros, &text).unwrap_or_else(|| vec![text]);
+            for line in lines {
+                self.run_line(&line);
+                if let Some(code) = self.exit {
+                    return code;
+                }
             }
         }
         self.errorlevel
@@ -521,8 +528,12 @@ impl<H: Host> Interpreter<H> {
     }
 
     /// Expands the PROMPT codes (`$P$G` and friends).
+    /// The prompt `PROMPT` describes. COMMAND knows MS-DOS 6.22's codes only (`$Q $$ $T $D $P $V
+    /// $N $G $L $B $_ $E $H`, `$H` erasing with BS SPACE BS) and without PROMPT shows the drive and
+    /// `>`; cmd adds `$S $A $C $F $+ $M`. An unknown code shows nothing (recorded from both).
     pub fn render_prompt(&self) -> String {
-        let spec = self.env.get("PROMPT").unwrap_or("$P$G").to_string();
+        let dos = self.dialect == Dialect::Command;
+        let spec = self.env.get("PROMPT").unwrap_or(if dos { "$N$G" } else { "$P$G" }).to_string();
         let mut out = String::new();
         let mut chars = spec.chars();
         while let Some(c) = chars.next() {
@@ -530,7 +541,11 @@ impl<H: Host> Interpreter<H> {
                 out.push(c);
                 continue;
             }
-            match chars.next().map(|c| c.to_ascii_uppercase()) {
+            let code = chars.next().map(|c| c.to_ascii_uppercase());
+            if dos && code.is_some_and(|c| "SACF+M".contains(c)) {
+                continue;
+            }
+            match code {
                 Some('P') => out.push_str(&self.cwd),
                 Some('G') => out.push('>'),
                 Some('L') => out.push('<'),
@@ -544,7 +559,10 @@ impl<H: Host> Interpreter<H> {
                 Some('T') => out.push_str(&self.time_string()),
                 Some('V') => out.push_str(&self.version_string()),
                 Some('E') => out.push('\u{1b}'),
+                Some('H') if dos => out.push_str("\u{8} \u{8}"),
                 Some('H') => out.push('\u{8}'),
+                // The remote name of a network drive; local drives have none.
+                Some('M') => {}
                 Some('A') => out.push('&'),
                 Some('C') => out.push('('),
                 Some('F') => out.push(')'),
@@ -1137,7 +1155,14 @@ impl<H: Host> Interpreter<H> {
             let ext = winpath::split_ext(winpath::file_name(p)).1.to_ascii_lowercase();
             [".exe", ".com", ".bat", ".cmd"].contains(&ext.as_str())
         };
-        let applet = crate::applets::lookup(&bare, self.dialect);
+        // `C:\DOS\SMARTDRV.EXE`, `%SystemRoot%\System32\xcopy.exe`: a tool named by a path that
+        // does not exist is the applet of that name.
+        let applet = crate::applets::lookup(&bare, self.dialect).or_else(|| {
+            let named_by_path = bare.contains(['\\', '/', ':']);
+            (found.is_none() && named_by_path)
+                .then(|| crate::applets::lookup(winpath::file_name(&bare), self.dialect))
+                .flatten()
+        });
         if let Some(applet) = applet {
             // Under COMMAND the DOS tool wins over a Windows one of the same name (CHOICE /T:c,nn).
             if self.dialect == Dialect::Command || !found.as_deref().is_some_and(windows_ext) {

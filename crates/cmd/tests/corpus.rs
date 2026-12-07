@@ -96,7 +96,14 @@ fn corpus_matches_the_recorded_cmd_behaviour() {
     check(
         "corpus",
         |dir, case| {
-            let output = Command::new(env!("CARGO_BIN_EXE_cmd")).arg(case).current_dir(dir).output().expect("run cmd");
+            // The registry and the clipboard stay in the sandbox.
+            let output = Command::new(env!("CARGO_BIN_EXE_cmd"))
+                .arg(case)
+                .current_dir(dir)
+                .env("CMD_REGISTRY", dir.join("registry.reg"))
+                .env("CMD_CLIPBOARD", dir.join("clipboard.txt"))
+                .output()
+                .expect("run cmd");
             Some((String::from_utf8_lossy(&output.stdout).into_owned(), output.status.code().unwrap_or(-1)))
         },
         |_| false,

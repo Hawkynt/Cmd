@@ -52,8 +52,13 @@ arguments for native programs, and provides the handful of Windows console tools
 - **The file commands** — `DIR`, `COPY`, `MOVE`, `REN`, `DEL`, `MD`, `RD`, `TYPE`, `CD`, `PUSHD`,
   `MKLINK`, plus `XCOPY` and `ROBOCOPY`.
 - **The Windows tools batch files lean on** — `FIND`, `FINDSTR`, `SORT`, `MORE`, `WHERE`,
-  `TIMEOUT`, `CHOICE`, `ATTRIB`, `FC`, `TREE`, `TASKLIST`, `TASKKILL`, and `PING`, whose loopback
-  answers keep the `ping -n 6 127.0.0.1 >nul` wait at five seconds.
+  `TIMEOUT`, `CHOICE`, `ATTRIB`, `FC`, `TREE`, `TASKLIST`, `TASKKILL`, `FORFILES`, `REPLACE`,
+  `MODE`, `DOSKEY`, `CLIP`, `CERTUTIL` (hashes and Base64), `REG` and `SETX` on a registry of
+  their own, and `PING`, whose loopback answers keep the `ping -n 6 127.0.0.1 >nul` wait at five
+  seconds.
+- **A real shell** — run `cmd` (or `command`) without a script for an interactive prompt with the
+  Windows console's line editing, history, Tab completion, DOSKEY macros and a `PROMPT` that may
+  colour itself with ANSI sequences (`prompt $E[32m$P$E[0m$G`).
 - **Network tools** — `HOSTNAME`, `WHOAMI`, `IPCONFIG`, `NETSTAT` and `NSLOOKUP` (its own DNS
   client), in cmd.exe's layout.
 - **Drives and media** — `SUBST`, `MOUNTVOL`, `LABEL`, `VOL`; `FORMAT` makes any file system the
@@ -62,7 +67,8 @@ arguments for native programs, and provides the handful of Windows console tools
 - **Linux-ready** — drive letters, case-insensitive paths, `#!/usr/bin/env cmd` shebangs, argument
   translation for native programs, `CMD_EXE_RUNNER=wine` for the odd `.exe`.
 - **COMMAND.COM** — start it as `command` and extensions are off, as in DOS; `MEM`, `JOIN`,
-  `DELTREE` and `LH` are there, and `command /p` boots from `CONFIG.SYS` with its startup menu
+  `DELTREE`, `LH` and the resident programs an `AUTOEXEC.BAT` loads (`SMARTDRV`, `MSCDEX`, `KEYB`,
+  `SHARE`, `NLSFUNC`, `APPEND`) are there, checked against MS-DOS 6.22 itself, and `command /p` boots from `CONFIG.SYS` with its startup menu
   (`MENUITEM`, `SUBMENU`, `MENUDEFAULT`, `INCLUDE`, `%CONFIG%`) into `AUTOEXEC.BAT`.
 
 ## 🧩 Support matrix
@@ -77,10 +83,11 @@ The full rule-by-rule list is [`docs/SPEC.md`](docs/SPEC.md); this is the summar
 | Redirection | ✅ | | [redirection](https://learn.microsoft.com/previous-versions/windows/it-pro/windows-xp/bb490982(v=technet.10)) |
 | Pipes | ⚠️ | programs stream; two internal sides run one after the other | |
 | Internal commands | ⚠️ | `DIR` and `COPY` partial; `ASSOC`/`FTYPE` last for the session | [commands](https://learn.microsoft.com/windows-server/administration/windows-commands/windows-commands) |
-| Applets (`find`, `findstr`, `sort`, `more`, `where`, `timeout`, `choice`, `xcopy`, `robocopy`, `attrib`, `fc`, `tree`, `tasklist`, `taskkill`, `ping`) | ⚠️ | common switches | |
+| Applets (`find`, `findstr`, `sort`, `more`, `where`, `timeout`, `choice`, `xcopy`, `robocopy`, `attrib`, `fc`, `tree`, `tasklist`, `taskkill`, `ping`, `forfiles`, `replace`, `mode`, `doskey`, `clip`, `certutil`, `reg`, `setx`) | ⚠️ | common switches | |
+| Interactive prompt | ✅ | console keys, history, Tab completion, DOSKEY macros, ANSI `PROMPT` | [doskey](https://learn.microsoft.com/windows-server/administration/windows-commands/doskey) |
 | Network tools (`hostname`, `whoami`, `ipconfig`, `netstat`, `nslookup`) | ⚠️ | Linux reads `/proc` and `/sys`; `nslookup` is non-interactive | [ipconfig](https://learn.microsoft.com/windows-server/administration/windows-commands/ipconfig) |
 | Media (`format`, `sys`, `label`, `vol`, `subst`, `join`, `mountvol`) | ⚠️ | removable media and disk images only; `SUBST`/`JOIN` last for the session | [format](https://learn.microsoft.com/windows-server/administration/windows-commands/format) |
-| COMMAND.COM (`mem`, `deltree`, `lh`, `CONFIG.SYS` menu) | ⚠️ | `MEM` shows a fixed DOS memory layout | |
+| COMMAND.COM (`mem`, `deltree`, `lh`, `smartdrv`, `mscdex`, `keyb`, `share`, `nlsfunc`, `append`, `CONFIG.SYS` menu) | ⚠️ | `MEM` shows a fixed DOS memory layout; `APPEND` does not redirect file lookups | |
 | ECHO ON command echo | ⚠️ | shows the expanded line, not cmd's re-rendering | |
 | OEM code pages | — | input is UTF-8 or Latin-1 | |
 
@@ -134,6 +141,8 @@ To get that in a Unix shell, add `eval "$(cmd --shell-init bash)"` (or `zsh`, `s
 | `CMD_EXE_RUNNER` | Program that runs Windows `.exe`/`.com` files, e.g. `wine`. |
 | `CMD_CONFIG` | The `CONFIG.SYS` that `/P` boots from (default `C:\CONFIG.SYS`, `AUTOEXEC.BAT` beside it). |
 | `CMD_SYS_SOURCE` | The folder whose files `SYS X:` copies onto the medium. |
+| `CMD_REGISTRY` | The `.reg` file `REG` and `SETX` keep the registry in (default `~/.config/cmd/registry.reg`). |
+| `CMD_CLIPBOARD` | A file that receives what `CLIP` copies, instead of the desktop clipboard. |
 | `CMD_ENV_EXPORT` | File that receives the shell commands replaying a batch file's `SET`/`CD` (set by `--shell-init`). |
 
 Switches follow cmd: `/C`, `/K`, `/Q`, `/E:ON|OFF`, `/V:ON|OFF`, plus `/P` to boot like MS-DOS 6.

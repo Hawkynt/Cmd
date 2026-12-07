@@ -290,6 +290,15 @@ pub trait Host {
     fn console_wait_key(&mut self) {
         self.console_read_line();
     }
+    /// Reads a command line at the interactive prompt, with line editing, history and file name
+    /// completion relative to `cwd` where the console offers them.
+    fn console_edit_line(&mut self, _cwd: &str) -> Option<String> {
+        self.console_read_line()
+    }
+    /// The command lines typed at the prompt so far, oldest first (`DOSKEY /HISTORY`).
+    fn console_history(&self) -> Vec<String> {
+        Vec::new()
+    }
     /// Clears the screen.
     fn console_clear(&mut self) {}
     /// Sets the window title.
@@ -461,6 +470,27 @@ pub trait Host {
     fn format_finish(&mut self, _drive: char) {}
     /// Makes a removable medium or disk image bootable (`SYS`). `NotFound`: no boot loader tool.
     fn make_bootable(&mut self, _drive: char) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
+    /// The console's size in columns and lines, when it is a terminal (`MODE CON`).
+    fn console_size(&self) -> Option<(u16, u16)> {
+        None
+    }
+    /// Asks the terminal to take this size (`MODE CON COLS= LINES=`); false when it cannot.
+    fn console_resize(&mut self, _columns: u16, _lines: u16) -> bool {
+        false
+    }
+    /// Puts text on the clipboard (`CLIP`); false when there is no clipboard to reach.
+    fn set_clipboard(&mut self, _text: &str) -> bool {
+        false
+    }
+    /// The saved registry in `.reg` text (`REG`, `SETX`); `None` when nothing was saved yet.
+    fn registry_load(&self) -> Option<String> {
+        None
+    }
+    /// Saves the registry, in `.reg` text.
+    fn registry_save(&mut self, _text: &str) -> io::Result<()> {
         Err(io::ErrorKind::Unsupported.into())
     }
 

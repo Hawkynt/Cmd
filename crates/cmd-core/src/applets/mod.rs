@@ -4,20 +4,29 @@
 //! or `.cmd` of that name found first still wins. Each belongs to the dialects whose system had it.
 
 mod attrib;
+mod certutil;
 mod choice;
+mod console;
 mod deltree;
 mod drives;
 mod fc;
+mod forfiles;
 mod format;
 mod mem;
 mod net;
 mod ping;
+mod reg;
+mod replace;
+mod resident;
 mod robocopy;
 mod sys;
 mod taskkill;
 mod tasklist;
 mod tree;
 mod xcopy;
+
+pub use console::expand_macro;
+pub use resident::Residents;
 
 use crate::argv::split_program_args;
 use crate::host::Host;
@@ -44,6 +53,9 @@ pub fn lookup<H: Host>(name: &str, dialect: Dialect) -> Option<Applet<H>> {
         "fc" => Some(fc::fc),
         "format" => Some(format::format),
         "sys" => Some(sys::sys),
+        "mode" => Some(console::mode),
+        "doskey" => Some(console::doskey),
+        "replace" => Some(replace::replace),
         _ => None,
     };
     both.or(match dialect {
@@ -52,6 +64,12 @@ pub fn lookup<H: Host>(name: &str, dialect: Dialect) -> Option<Applet<H>> {
             "join" => Some(drives::join),
             "deltree" => Some(deltree::deltree),
             "lh" | "loadhigh" => Some(loadhigh),
+            "share" => Some(resident::share),
+            "nlsfunc" => Some(resident::nlsfunc),
+            "keyb" => Some(resident::keyb),
+            "append" => Some(resident::append),
+            "smartdrv" => Some(resident::smartdrv),
+            "mscdex" => Some(resident::mscdex),
             _ => None,
         },
         Dialect::Cmd => match stem {
@@ -68,6 +86,11 @@ pub fn lookup<H: Host>(name: &str, dialect: Dialect) -> Option<Applet<H>> {
             "netstat" => Some(net::netstat),
             "nslookup" => Some(net::nslookup),
             "taskkill" => Some(taskkill::taskkill),
+            "forfiles" => Some(forfiles::forfiles),
+            "clip" => Some(console::clip),
+            "setx" => Some(reg::setx),
+            "reg" => Some(reg::reg),
+            "certutil" => Some(certutil::certutil),
             _ => None,
         },
     })

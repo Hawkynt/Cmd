@@ -1,0 +1,60 @@
+
+SUCCESS: Specified value was saved.
+el 0
+[]
+
+HKEY_CURRENT_USER\Environment
+    CMD_CORPUS_TEST    REG_SZ    hello
+
+The operation completed successfully.
+el 0
+The operation completed successfully.
+The operation completed successfully.
+The operation completed successfully.
+
+HKEY_CURRENT_USER\Software\CmdCorpus
+    Name    REG_SZ    a value
+    Num    REG_DWORD    0x2a
+    (Default)    REG_SZ    the default
+
+HKEY_CURRENT_USER\Software\CmdCorpus\Child
+
+HKEY_CURRENT_USER\Software\CmdCorpus
+    Num    REG_DWORD    0x2a
+
+
+HKEY_CURRENT_USER\Software\CmdCorpus
+    (Default)    REG_SZ    the default
+
+
+
+ERROR: The system was unable to find the specified registry key or value.
+el 1
+
+HKEY_CURRENT_USER\Software\CmdCorpus
+    Name    REG_SZ    a value
+    Num    REG_DWORD    0x2a
+    (Default)    REG_SZ    the default
+
+HKEY_CURRENT_USER\Software\CmdCorpus\Child
+    (Default)    REG_SZ    
+
+parsed [a value]
+The operation completed successfully.
+el 0
+
+
+ERROR: The system was unable to find the specified registry key or value.
+el 1
+The operation completed successfully.
+el 0
+ERROR: The system was unable to find the specified registry key or value.
+el 1
+ERROR: The system was unable to find the specified registry key or value.
+el 1
+ERROR: Invalid syntax.
+Type "SETX /?" for usage.
+el 1
+ERROR: Invalid Argument/Option - 'frobnicate'.
+Type "REG /?" for usage.
+el 1

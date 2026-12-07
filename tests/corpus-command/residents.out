@@ -1,0 +1,28 @@
+--share
+el 0
+el 255
+--nlsfunc
+el 0
+el 80
+--keyb
+KEYB has not been installed
+Active code page not available from CON device
+el 0
+Invalid keyboard code specified
+el 1
+el 0
+Current keyboard code: GR  code page: 437
+Active code page not available from CON device
+--append
+el 0
+APPEND=C:\DOS;C:\T
+--smartdrv
+el 0
+--mscdex
+usage: MSCDEX [/E/K/S/V] [/D:<driver> ... ] [/L:<letter>] [/M:<buffers>]
+el 87
+Device driver not found: 'MSCD001'.
+No valid CDROM device drivers selected
+el 5
+--set
+el 5

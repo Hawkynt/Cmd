@@ -1,0 +1,12 @@
+el 0
+el 0
+ls=dir /b $* 
+a=echo one $T echo two 
+[cmd.exe]
+    ls=dir /b $* 
+    a=echo one $T echo two 
+
+el 0
+Invalid parameter - xyz
+el -1
+el 0
