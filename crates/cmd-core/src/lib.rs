@@ -7,11 +7,14 @@
 pub mod argv;
 pub mod arith;
 pub mod ast;
+pub mod bootsector;
+pub mod dns;
 pub mod env;
 pub mod expand;
 pub mod host;
 pub mod interp;
 pub mod parse;
+pub mod startup;
 pub mod winpath;
 
 mod applets;

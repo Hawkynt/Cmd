@@ -1,39 +1,118 @@
-//! Windows console tools that batch files call as programs but whose names clash with different
-//! Unix tools (`find`, `sort`, `timeout`, …). Called by their Windows name, the applet runs instead
-//! of the Unix program; a real `.exe`, `.com`, `.bat` or `.cmd` of that name found first still wins.
+//! Windows and DOS console tools that batch files call as programs, but that Unix lacks or has
+//! under the same name doing something else (`find`, `sort`, `timeout`, `hostname`, …). Called by
+//! their Windows name, the applet runs instead of the Unix program; a real `.exe`, `.com`, `.bat`
+//! or `.cmd` of that name found first still wins. Each belongs to the dialects whose system had it.
 
+mod attrib;
 mod choice;
+mod deltree;
+mod drives;
+mod fc;
+mod format;
+mod mem;
+mod net;
 mod ping;
 mod robocopy;
+mod sys;
+mod taskkill;
 mod tasklist;
+mod tree;
 mod xcopy;
 
 use crate::argv::split_program_args;
 use crate::host::Host;
-use crate::interp::{Flow, Interpreter, Io};
+use crate::interp::{Dialect, Flow, Interpreter, Io};
 use crate::winpath;
 
 /// An applet entry point.
 pub type Applet<H> = fn(&mut Interpreter<H>, &str, &Io) -> Flow;
 
-/// The applet called `name` (with or without `.exe`), if there is one.
-pub fn lookup<H: Host>(name: &str) -> Option<Applet<H>> {
+/// The applet called `name` (with or without `.exe`/`.com`) in a dialect, if there is one.
+pub fn lookup<H: Host>(name: &str, dialect: Dialect) -> Option<Applet<H>> {
     let lower = name.to_ascii_lowercase();
-    let stem = lower.strip_suffix(".exe").unwrap_or(&lower);
-    Some(match stem {
-        "find" => find,
-        "findstr" => findstr,
-        "sort" => sort,
-        "more" => more,
-        "where" => where_,
-        "timeout" => timeout,
-        "choice" => choice::choice,
-        "xcopy" => xcopy::xcopy,
-        "robocopy" => robocopy::robocopy,
-        "tasklist" => tasklist::tasklist,
-        "ping" => ping::ping,
-        _ => return None,
+    let stem = lower.strip_suffix(".exe").or_else(|| lower.strip_suffix(".com")).unwrap_or(&lower);
+    let both: Option<Applet<H>> = match stem {
+        "find" => Some(find),
+        "sort" => Some(sort),
+        "more" => Some(more),
+        "choice" => Some(choice::choice),
+        "xcopy" => Some(xcopy::xcopy),
+        "subst" => Some(drives::subst),
+        "label" => Some(drives::label),
+        "attrib" => Some(attrib::attrib),
+        "tree" => Some(tree::tree),
+        "fc" => Some(fc::fc),
+        "format" => Some(format::format),
+        "sys" => Some(sys::sys),
+        _ => None,
+    };
+    both.or(match dialect {
+        Dialect::Command => match stem {
+            "mem" => Some(mem::mem),
+            "join" => Some(drives::join),
+            "deltree" => Some(deltree::deltree),
+            "lh" | "loadhigh" => Some(loadhigh),
+            _ => None,
+        },
+        Dialect::Cmd => match stem {
+            "findstr" => Some(findstr),
+            "where" => Some(where_),
+            "timeout" => Some(timeout),
+            "robocopy" => Some(robocopy::robocopy),
+            "tasklist" => Some(tasklist::tasklist),
+            "ping" => Some(ping::ping),
+            "mountvol" => Some(drives::mountvol),
+            "hostname" => Some(net::hostname),
+            "whoami" => Some(net::whoami),
+            "ipconfig" => Some(net::ipconfig),
+            "netstat" => Some(net::netstat),
+            "nslookup" => Some(net::nslookup),
+            "taskkill" => Some(taskkill::taskkill),
+            _ => None,
+        },
     })
+}
+
+/// `LH [/L:…] [/S] program args`: runs the program; there is no upper memory to load it into.
+fn loadhigh<H: Host>(me: &mut Interpreter<H>, rest: &str, io: &Io) -> Flow {
+    let mut text = rest.trim_start();
+    while text.starts_with('/') {
+        text = text.find(char::is_whitespace).map_or("", |i| text[i..].trim_start());
+    }
+    let ext = me.extensions;
+    let (name, args) = crate::parse::split_command(text, |n| crate::builtins::is_builtin(n, ext));
+    if name.is_empty() {
+        return done(me, 0);
+    }
+    me.run_command(name, args, io, false)
+}
+
+pub use drives::volume_lines;
+
+/// Asks a `[yn]` question: a key at the console, the first character of a line otherwise. The
+/// answer is echoed. The end of input answers no.
+pub(crate) fn ask_yes_no<H: Host>(me: &mut Interpreter<H>, io: &Io, question: &str) -> bool {
+    loop {
+        me.out(io, question);
+        let answer = if matches!(io.stdin, crate::host::Source::Console) {
+            match me.host.console_read_key(None) {
+                crate::host::Key::Pressed(c) => Some(c),
+                _ => None,
+            }
+        } else {
+            me.read_line(io).map(|l| l.trim().chars().next().unwrap_or(' '))
+        };
+        let Some(c) = answer else {
+            me.outln(io, "");
+            return false;
+        };
+        me.outln(io, &c.to_string());
+        match c.to_ascii_lowercase() {
+            'y' => return true,
+            'n' => return false,
+            _ => {}
+        }
+    }
 }
 
 pub(crate) fn done<H: Host>(me: &mut Interpreter<H>, code: i32) -> Flow {

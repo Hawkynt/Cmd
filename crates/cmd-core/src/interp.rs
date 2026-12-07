@@ -684,7 +684,9 @@ impl<H: Host> Interpreter<H> {
         let ext = |p: &str| winpath::split_ext(winpath::file_name(p)).1.to_ascii_lowercase();
         match found {
             None => false,
-            Some(p) if crate::applets::lookup::<H>(&bare).is_some() => [".exe", ".com"].contains(&ext(&p).as_str()),
+            Some(p) if crate::applets::lookup::<H>(&bare, self.dialect).is_some() => {
+                [".exe", ".com"].contains(&ext(&p).as_str())
+            }
             Some(p) => ![".bat", ".cmd"].contains(&ext(&p).as_str()),
         }
     }
@@ -1003,7 +1005,7 @@ impl<H: Host> Interpreter<H> {
             let ext = winpath::split_ext(winpath::file_name(p)).1.to_ascii_lowercase();
             [".exe", ".com", ".bat", ".cmd"].contains(&ext.as_str())
         };
-        let applet = crate::applets::lookup(&bare);
+        let applet = crate::applets::lookup(&bare, self.dialect);
         if let Some(applet) = applet {
             if !found.as_deref().is_some_and(windows_ext) {
                 return applet(self, rest, io);
@@ -1121,16 +1123,60 @@ impl<H: Host> Interpreter<H> {
 
     fn change_drive(&mut self, drive: char, io: &Io) -> Flow {
         let drive = drive.to_ascii_uppercase();
-        let target = self.cwd_of(drive);
-        if self.host.metadata(&target).is_some_and(|m| m.is_dir) {
-            self.set_cwd(&target);
-            self.last_code = 0;
-        } else {
-            self.errln(io, "The system cannot find the drive specified.");
-            self.last_code = 1;
-            self.errorlevel = 1;
+        if !self.drive_usable(drive, io) {
+            return Flow::Next;
         }
+        let target = self.cwd_of(drive);
+        let target = if self.host.metadata(&target).is_some_and(|m| m.is_dir) { target } else { format!("{drive}:\\") };
+        self.set_cwd(&target);
+        self.last_code = 0;
         Flow::Next
+    }
+
+    /// Whether a drive can be used now. When not, says why in the dialect's words and sets
+    /// ERRORLEVEL 1: cmd's *The system cannot find the drive specified.* and *The device is not
+    /// ready.*, COMMAND.COM's *Invalid drive specification* and its critical-error prompt, which
+    /// retries on `R` and gives up on `A`, `F` or the end of input.
+    pub(crate) fn drive_usable(&mut self, drive: char, io: &Io) -> bool {
+        let fail = |me: &mut Self| {
+            me.last_code = 1;
+            me.errorlevel = 1;
+            false
+        };
+        loop {
+            match (self.host.drive_state(drive), self.dialect) {
+                (DriveState::Ready, _) => return true,
+                (DriveState::Missing, Dialect::Cmd) => {
+                    self.errln(io, "The system cannot find the drive specified.");
+                    return fail(self);
+                }
+                (DriveState::Missing, Dialect::Command) => {
+                    self.errln(io, "Invalid drive specification");
+                    return fail(self);
+                }
+                (DriveState::NotReady, Dialect::Cmd) => {
+                    self.errln(io, "The device is not ready.");
+                    return fail(self);
+                }
+                (DriveState::NotReady, Dialect::Command) => {
+                    let letter = drive.to_ascii_uppercase();
+                    self.errln(io, "");
+                    self.errln(io, &format!("Not ready reading drive {letter}"));
+                    let nl = self.host.newline();
+                    self.host.console_write(true, b"Abort, Retry, Fail?");
+                    let key = self.host.console_read_key(None);
+                    let answer = match key {
+                        Key::Pressed(c) => c.to_ascii_uppercase(),
+                        Key::TimedOut | Key::End => 'F',
+                    };
+                    self.host.console_write(true, format!("{answer}{nl}").as_bytes());
+                    if answer == 'A' || answer == 'F' {
+                        return fail(self);
+                    }
+                    // `R` retries; any other key asks again.
+                }
+            }
+        }
     }
 
     // ------------------------------------------------------------------ paths and variables

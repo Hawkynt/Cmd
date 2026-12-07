@@ -1,11 +1,17 @@
 //! `cmd`: the command line of cmd.exe, plus `cmd script.bat args…` for running a batch file
 //! directly. Started as `command` (or `command.com`) it behaves like COMMAND.COM.
 
+mod dosattrib;
 mod drives;
+mod formatting;
 mod keys;
+mod media;
+mod mkfs;
 mod os_host;
 mod os_version;
 mod processes;
+mod sysinfo;
+mod volumes;
 
 use std::path::Path;
 
@@ -17,13 +23,15 @@ use os_host::OsHost;
 
 const HELP: &str = "Starts a new instance of the command interpreter.
 
-CMD [/C | /K] [/Q] [/D] [/E:ON | /E:OFF] [/V:ON | /V:OFF] [command]
+CMD [/C | /K] [/Q] [/D] [/P] [/E:ON | /E:OFF] [/V:ON | /V:OFF] [command]
 CMD script.bat [arguments]
 
 /C      Carries out the command specified by string and then terminates
 /K      Carries out the command specified by string but remains
 /Q      Turns echo off
 /D      Ignored (there is no AutoRun)
+/P      Boots like MS-DOS 6: CONFIG.SYS (menu, SET lines) and AUTOEXEC.BAT from C:\\
+        (or the CONFIG.SYS named by CMD_CONFIG), then the prompt
 /E:ON   Enable command extensions (default for cmd)
 /E:OFF  Disable command extensions (default for command)
 /V:ON   Enable delayed environment variable expansion using ! as delimiter
@@ -38,6 +46,8 @@ enum Mode {
     Run(String),
     Keep(String),
     Script(String, String),
+    /// `/P`: boot like MS-DOS 6 (`CONFIG.SYS`, `AUTOEXEC.BAT`, the prompt).
+    Boot,
 }
 
 fn main() {
@@ -75,6 +85,7 @@ fn run() -> i32 {
                 break;
             }
             "/Q" => options.echo = false,
+            "/P" => mode = Mode::Boot,
             "/E:ON" | "/X" => options.extensions = true,
             "/E:OFF" | "/Y" => options.extensions = false,
             "/V:ON" => options.delayed = true,
@@ -107,8 +118,11 @@ fn run() -> i32 {
     }
 
     let home = if cfg!(windows) { None } else { std::env::var_os("HOME").map(std::path::PathBuf::from) };
-    let media = if cfg!(windows) { Default::default() } else { drives::detect_media() };
-    let drives = DriveMap::new(home.as_deref(), &media, std::env::var("CMD_DRIVES").ok().as_deref());
+    let media = if cfg!(windows) { Default::default() } else { media::detect_media() };
+    // Windows has real drive letters: nothing to mount there.
+    let mounter: Box<dyn media::Mounter> =
+        if cfg!(windows) { Box::new(media::Nothing) } else { Box::new(media::System) };
+    let drives = DriveMap::new(home.as_deref(), &media, std::env::var("CMD_DRIVES").ok().as_deref(), mounter);
     let cwd = std::env::current_dir().map(|p| drives.to_windows(&p)).unwrap_or_else(|_| "Z:\\".into());
     let env = initial_environment(&drives);
     let host = OsHost::new(drives);
@@ -127,6 +141,15 @@ fn run() -> i32 {
             let host_path = std::path::absolute(&path).unwrap_or_else(|_| path.clone().into());
             let win = interp.host.drives.to_windows(&host_path);
             interp.run_batch(&win, &path, &format!(" {args}"))
+        }
+        Mode::Boot => {
+            let config = match std::env::var_os("CMD_CONFIG") {
+                Some(path) => {
+                    interp.host.drives.to_windows(&std::path::absolute(&path).unwrap_or_else(|_| path.into()))
+                }
+                None => "C:\\CONFIG.SYS".to_string(),
+            };
+            interp.boot(&config)
         }
         Mode::Interactive => {
             if interp.host_is_interactive() {

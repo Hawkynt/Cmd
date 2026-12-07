@@ -13,6 +13,8 @@ pub struct FileInfo {
     pub size: u64,
     pub readonly: bool,
     pub hidden: bool,
+    pub system: bool,
+    pub archive: bool,
     /// Runnable as a native program without an extension (a Unix executable bit).
     pub executable: bool,
     /// Last modification, local time.
@@ -24,6 +26,141 @@ pub struct FileInfo {
 pub struct DirEntry {
     pub name: String,
     pub info: FileInfo,
+}
+
+/// The DOS attributes `ATTRIB` changes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Attributes {
+    pub readonly: bool,
+    pub hidden: bool,
+    pub system: bool,
+    pub archive: bool,
+}
+
+/// The host's memory (`MEM`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MemoryInfo {
+    pub total_kib: u64,
+    pub available_kib: u64,
+}
+
+/// One network adapter (`IPCONFIG`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Interface {
+    /// `eth0`, `wlan0`, `enp3s0`.
+    pub name: String,
+    /// What the hardware calls itself; the name when unknown.
+    pub description: String,
+    pub mac: Option<[u8; 6]>,
+    pub up: bool,
+    pub wireless: bool,
+    pub loopback: bool,
+    pub ipv4: Vec<(std::net::Ipv4Addr, u8)>,
+    /// Address, prefix length, scope (interface index for a link-local address, else 0).
+    pub ipv6: Vec<(std::net::Ipv6Addr, u8, u32)>,
+    pub gateways: Vec<std::net::IpAddr>,
+    pub dhcp: bool,
+}
+
+/// The host's network configuration (`IPCONFIG`, `NSLOOKUP`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NetworkInfo {
+    pub host_name: String,
+    /// The DNS search domain.
+    pub domain: Option<String>,
+    pub dns_servers: Vec<std::net::IpAddr>,
+    pub interfaces: Vec<Interface>,
+}
+
+/// A socket (`NETSTAT`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Connection {
+    pub udp: bool,
+    pub local: std::net::SocketAddr,
+    /// `None` for an unconnected UDP socket.
+    pub remote: Option<std::net::SocketAddr>,
+    /// TCP only: `LISTENING`, `ESTABLISHED`, … in cmd.exe's words.
+    pub state: String,
+    pub pid: Option<u32>,
+}
+
+/// A medium about to be formatted.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FormatTarget {
+    /// Bytes.
+    pub size: u64,
+    /// A disk image rather than a device.
+    pub image: bool,
+}
+
+/// What `FORMAT` asks the host to make.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FormatRequest {
+    /// Upper case, one of [`Host::file_systems`]; `None` lets the size decide.
+    pub file_system: Option<String>,
+    pub label: Option<String>,
+    pub serial: u32,
+    /// Bytes per allocation unit (`/A:`).
+    pub cluster: Option<u32>,
+}
+
+/// Whether a drive can be used right now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DriveState {
+    /// Its root can be read.
+    Ready,
+    /// The drive exists, but holds no medium the host can reach (empty, unmounted, no permission).
+    NotReady,
+    /// No such drive.
+    Missing,
+}
+
+/// What stands behind a drive letter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DriveKind {
+    /// A directory of the host (`C:` home, `Z:` root, a `CMD_DRIVES` entry).
+    Fixed,
+    /// A floppy or portable disk.
+    Removable,
+    /// An optical disc.
+    Optical,
+    /// A disk image file.
+    Image,
+    /// A letter `SUBST` made.
+    Substituted,
+}
+
+/// One drive letter.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DriveInfo {
+    pub letter: char,
+    pub kind: DriveKind,
+    pub state: DriveState,
+}
+
+/// The file system behind a drive (`VOL`, `LABEL`, `TREE`, `DIR`, `FORMAT`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct VolumeInfo {
+    pub label: Option<String>,
+    /// Shown as `XXXX-XXXX`.
+    pub serial: u32,
+    /// `FAT32`, `exFAT`, `NTFS`, `ext4`, …
+    pub file_system: String,
+    /// Bytes.
+    pub total: u64,
+    /// Bytes available to the user.
+    pub free: u64,
+    /// Bytes per allocation unit.
+    pub cluster: u64,
+}
+
+/// A mounted or mountable file system, as `MOUNTVOL` lists it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Volume {
+    /// `\\?\Volume{guid}\`.
+    pub name: String,
+    /// Windows paths with a trailing backslash; empty when not mounted.
+    pub mount_points: Vec<String>,
 }
 
 /// The operating system the host runs on, as `VER` names it.
@@ -90,6 +227,8 @@ pub struct ProcessInfo {
     pub pid: u32,
     /// Resident memory in KiB.
     pub memory_kib: u64,
+    /// The parent's PID; 0 when unknown.
+    pub parent: u32,
 }
 
 /// The result of waiting for one key.
@@ -221,6 +360,110 @@ pub trait Host {
 
     fn now(&self) -> LocalTime;
     fn random(&mut self) -> u32;
+    /// The state of a drive; a medium that is not mounted may get mounted to answer (`X:`, `CD`).
+    fn drive_state(&mut self, drive: char) -> DriveState {
+        match self.metadata(&format!("{drive}:\\")) {
+            Some(m) if m.is_dir => DriveState::Ready,
+            _ => DriveState::Missing,
+        }
+    }
+    /// Every drive letter, in letter order.
+    fn drives(&self) -> Vec<DriveInfo> {
+        Vec::new()
+    }
+    /// `SUBST X: dir` (`Some`) or `SUBST X: /D` (`None`). `AlreadyExists`: the letter is taken;
+    /// `NotFound`: the directory is missing, or the letter is not substituted.
+    fn substitute(&mut self, _drive: char, _target: Option<&str>) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+    /// The letters `SUBST` made, with their directories.
+    fn substitutions(&self) -> Vec<(char, String)> {
+        Vec::new()
+    }
+    /// `JOIN X: dir` (`Some`) or `JOIN X: /D` (`None`). `DirectoryNotEmpty`, `NotFound` (no such
+    /// drive or join), `InvalidInput` (a drive that cannot be joined).
+    fn join(&mut self, _drive: char, _dir: Option<&str>) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+    /// The joined drives, with the directories they appear as.
+    fn joins(&self) -> Vec<(char, String)> {
+        Vec::new()
+    }
+    /// The file system behind a drive.
+    fn volume(&mut self, _drive: char) -> Option<VolumeInfo> {
+        None
+    }
+    /// Sets (or with an empty name removes) a drive's volume label.
+    fn set_label(&mut self, _drive: char, _label: &str) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+    /// The file systems the host knows, mounted or not.
+    fn volumes(&mut self) -> Vec<Volume> {
+        Vec::new()
+    }
+    /// `MOUNTVOL X: /D` (remove the letter) or `/P` (also unmount).
+    fn remove_drive(&mut self, _drive: char, _unmount: bool) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+    /// `MOUNTVOL X: \\?\Volume{…}\`: gives a volume a letter, mounting it when needed.
+    fn assign_volume(&mut self, _drive: char, _volume: &str) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
+    /// Changes a file's DOS attributes.
+    fn set_attributes(&mut self, _path: &str, _attributes: Attributes) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+    /// The host's memory.
+    fn memory(&self) -> Option<MemoryInfo> {
+        None
+    }
+    /// The host's network configuration.
+    fn network(&self) -> Option<NetworkInfo> {
+        None
+    }
+    /// The host's sockets.
+    fn connections(&self) -> Vec<Connection> {
+        Vec::new()
+    }
+    /// Sends one UDP datagram and returns the first answer (`NSLOOKUP`'s DNS queries).
+    fn udp_exchange(
+        &mut self,
+        _server: std::net::SocketAddr,
+        _request: &[u8],
+        _timeout_ms: u64,
+    ) -> io::Result<Vec<u8>> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+    /// Ends a process: asks it to (`force` false, SIGTERM) or kills it (SIGKILL).
+    fn kill(&mut self, _pid: u32, _force: bool) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+    /// The file systems `FORMAT` can make, upper case: the Windows names it maps (`FAT`, `FAT32`,
+    /// `EXFAT`, `NTFS`) when their tools are there, and every other `mkfs.*` the host has (`EXT4`, …).
+    fn file_systems(&self) -> Vec<String> {
+        Vec::new()
+    }
+    /// Gets a removable medium or disk image ready for `FORMAT`: unmounted, and for an image of
+    /// `floppy_bytes` created or resized. `InvalidInput`: the drive is neither.
+    fn format_prepare(&mut self, _drive: char, _floppy_bytes: Option<u64>) -> io::Result<FormatTarget> {
+        Err(io::ErrorKind::InvalidInput.into())
+    }
+    /// Writes zeros over `len` bytes of the prepared medium from `offset` (a full format).
+    fn format_erase(&mut self, _drive: char, _offset: u64, _len: u64) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+    /// Makes the file system; returns the new boot sector.
+    fn format_make(&mut self, _drive: char, _request: &FormatRequest) -> io::Result<Vec<u8>> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+    /// Mounts the medium again after a format or `SYS`.
+    fn format_finish(&mut self, _drive: char) {}
+    /// Makes a removable medium or disk image bootable (`SYS`). `NotFound`: no boot loader tool.
+    fn make_bootable(&mut self, _drive: char) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
     /// The operating system (`VER`, `$V`).
     fn os_version(&self) -> OsVersion {
         OsVersion { name: "Microsoft Windows".into(), version: "10.0.19045".into() }

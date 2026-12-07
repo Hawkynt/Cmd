@@ -71,16 +71,35 @@ pub struct OsHost {
     rng: u64,
     children: HashMap<ChildId, Running>,
     next_child: ChildId,
+    /// The medium `FORMAT` is working on.
+    formatting: Option<crate::formatting::Target>,
 }
 
 impl OsHost {
     pub fn new(drives: DriveMap) -> Self {
         let seed = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(1);
-        Self { drives, rng: seed | 1, children: HashMap::new(), next_child: 1 }
+        Self { drives, rng: seed | 1, children: HashMap::new(), next_child: 1, formatting: None }
     }
 
     fn host_path(&self, win: &str) -> io::Result<PathBuf> {
-        self.drives.resolve(win).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "unmapped drive"))
+        self.ready_path(win).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "unmapped drive"))
+    }
+
+    /// The host path of a Windows path, mounting the drive's medium first when it is not ready.
+    fn ready_path(&self, win: &str) -> Option<PathBuf> {
+        self.drives.resolve(win).or_else(|| {
+            let drive = cmd_core::winpath::split_drive(win).0?;
+            (self.drives.state(drive) == DriveState::Ready).then(|| self.drives.resolve(win)).flatten()
+        })
+    }
+
+    /// The mount entry and device of a drive's root.
+    fn mount_entry(&self, drive: char) -> Option<(crate::media::MountEntry, PathBuf)> {
+        let root = self.drives.root(drive)?;
+        let root = std::fs::canonicalize(&root).unwrap_or(root);
+        let entry = crate::volumes::mount_of(&root, &crate::media::mounts())?;
+        let device = crate::volumes::device_of(&entry)?;
+        Some((entry, device))
     }
 
     #[cfg(not(windows))]
@@ -158,11 +177,14 @@ fn info(path: &Path, meta: &fs::Metadata) -> FileInfo {
     #[cfg(not(unix))]
     let executable = false;
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let (hidden, system, archive) = crate::dosattrib::read(path, meta.is_dir());
     FileInfo {
         is_dir: meta.is_dir(),
         size: meta.len(),
         readonly: meta.permissions().readonly(),
-        hidden: name.starts_with('.') && name != "." && name != "..",
+        hidden: hidden && name != "." && name != "..",
+        system,
+        archive,
         executable,
         modified: meta.modified().ok().map(|m| local_time(m.into())),
     }
@@ -206,7 +228,7 @@ impl Host for OsHost {
     }
 
     fn metadata(&self, path: &str) -> Option<FileInfo> {
-        let p = self.drives.resolve(path)?;
+        let p = self.ready_path(path)?;
         fs::metadata(&p).ok().map(|m| info(&p, &m))
     }
 
@@ -338,6 +360,236 @@ impl Host for OsHost {
 
     fn os_version(&self) -> cmd_core::host::OsVersion {
         crate::os_version::current()
+    }
+
+    fn set_attributes(&mut self, path: &str, attributes: Attributes) -> io::Result<()> {
+        crate::dosattrib::write(&self.host_path(path)?, &attributes)
+    }
+
+    fn memory(&self) -> Option<MemoryInfo> {
+        crate::sysinfo::memory()
+    }
+
+    fn network(&self) -> Option<NetworkInfo> {
+        crate::sysinfo::network()
+    }
+
+    fn connections(&self) -> Vec<Connection> {
+        crate::sysinfo::connections()
+    }
+
+    fn udp_exchange(&mut self, server: std::net::SocketAddr, request: &[u8], timeout_ms: u64) -> io::Result<Vec<u8>> {
+        let local = if server.is_ipv6() {
+            std::net::SocketAddr::from((std::net::Ipv6Addr::UNSPECIFIED, 0))
+        } else {
+            std::net::SocketAddr::from((std::net::Ipv4Addr::UNSPECIFIED, 0))
+        };
+        let socket = std::net::UdpSocket::bind(local)?;
+        socket.set_read_timeout(Some(std::time::Duration::from_millis(timeout_ms.max(1))))?;
+        socket.send_to(request, server)?;
+        let mut buffer = vec![0u8; 4096];
+        loop {
+            let (n, from) = socket.recv_from(&mut buffer)?;
+            if from.ip() == server.ip() {
+                buffer.truncate(n);
+                return Ok(buffer);
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    fn kill(&mut self, pid: u32, force: bool) -> io::Result<()> {
+        let signal = if force { libc::SIGKILL } else { libc::SIGTERM };
+        // SAFETY: kill(2) takes plain integers and touches no memory of ours.
+        if unsafe { libc::kill(pid as libc::pid_t, signal) } == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+    }
+
+    #[cfg(windows)]
+    fn kill(&mut self, pid: u32, force: bool) -> io::Result<()> {
+        let mut command = Command::new("taskkill.exe");
+        command.args(["/PID", &pid.to_string()]);
+        if force {
+            command.arg("/F");
+        }
+        let status = command.stdout(Stdio::null()).stderr(Stdio::null()).status()?;
+        if status.success() { Ok(()) } else { Err(io::ErrorKind::PermissionDenied.into()) }
+    }
+
+    fn file_systems(&self) -> Vec<String> {
+        crate::mkfs::names(&crate::mkfs::tools())
+    }
+
+    fn format_prepare(&mut self, drive: char, floppy_bytes: Option<u64>) -> io::Result<FormatTarget> {
+        let target = crate::formatting::prepare(&self.drives, drive, floppy_bytes)?;
+        let result = FormatTarget { size: target.size(), image: target.is_image() };
+        self.formatting = Some(target);
+        Ok(result)
+    }
+
+    fn format_erase(&mut self, _drive: char, offset: u64, len: u64) -> io::Result<()> {
+        let target = self.formatting.as_mut().ok_or(io::ErrorKind::InvalidInput)?;
+        crate::formatting::erase(target, offset, len)
+    }
+
+    fn format_make(&mut self, _drive: char, request: &FormatRequest) -> io::Result<Vec<u8>> {
+        let target = self.formatting.as_ref().ok_or(io::ErrorKind::InvalidInput)?;
+        crate::formatting::make(target, request)
+    }
+
+    fn format_finish(&mut self, _drive: char) {
+        if let Some(target) = self.formatting.take() {
+            crate::formatting::finish(&self.drives, target);
+        }
+    }
+
+    fn make_bootable(&mut self, drive: char) -> io::Result<()> {
+        crate::formatting::make_bootable(&self.drives, drive)
+    }
+
+    fn drive_state(&mut self, drive: char) -> DriveState {
+        if cfg!(windows) {
+            return match fs::metadata(format!("{drive}:\\")) {
+                Ok(m) if m.is_dir() => DriveState::Ready,
+                Ok(_) => DriveState::Missing,
+                Err(e) if e.raw_os_error() == Some(21) => DriveState::NotReady, // ERROR_NOT_READY
+                Err(_) => DriveState::Missing,
+            };
+        }
+        self.drives.state(drive)
+    }
+
+    fn drives(&self) -> Vec<DriveInfo> {
+        self.drives.list()
+    }
+
+    fn substitute(&mut self, drive: char, target: Option<&str>) -> io::Result<()> {
+        match target {
+            Some(win) => {
+                let dir = self.host_path(win)?;
+                if !dir.is_dir() {
+                    return Err(io::ErrorKind::NotFound.into());
+                }
+                if self.drives.substitute(drive, &dir) { Ok(()) } else { Err(io::ErrorKind::AlreadyExists.into()) }
+            }
+            None if self.drives.unsubstitute(drive) => Ok(()),
+            None => Err(io::ErrorKind::NotFound.into()),
+        }
+    }
+
+    fn substitutions(&self) -> Vec<(char, String)> {
+        let joins = self.drives.substitutions();
+        joins.into_iter().map(|(l, p)| (l, self.drives.to_windows(&p))).collect()
+    }
+
+    fn join(&mut self, drive: char, dir: Option<&str>) -> io::Result<()> {
+        let Some(win) = dir else {
+            return if self.drives.unjoin(drive) { Ok(()) } else { Err(io::ErrorKind::NotFound.into()) };
+        };
+        if self.drives.state(drive) != DriveState::Ready {
+            return Err(io::ErrorKind::NotFound.into());
+        }
+        let root = self.drives.root(drive).ok_or(io::ErrorKind::NotFound)?;
+        let target = self.host_path(win)?;
+        if target.starts_with(&root)
+            || cmd_core::winpath::split_drive(win).0.is_some_and(|d| d.eq_ignore_ascii_case(&drive))
+        {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        if target.exists() {
+            if !target.is_dir() || fs::read_dir(&target)?.next().is_some() {
+                return Err(io::ErrorKind::DirectoryNotEmpty.into());
+            }
+        } else {
+            fs::create_dir(&target)?;
+        }
+        self.drives.join(drive, &target);
+        Ok(())
+    }
+
+    fn joins(&self) -> Vec<(char, String)> {
+        self.drives.joins().into_iter().map(|(l, dir)| (l, self.drives.to_windows(&dir))).collect()
+    }
+
+    fn volume(&mut self, drive: char) -> Option<VolumeInfo> {
+        if self.drives.state(drive) != DriveState::Ready {
+            return None;
+        }
+        crate::volumes::volume_at(&self.drives.root(drive)?)
+    }
+
+    fn set_label(&mut self, drive: char, label: &str) -> io::Result<()> {
+        let (entry, device) = self.mount_entry(drive).ok_or(io::ErrorKind::NotFound)?;
+        crate::volumes::set_label(&device, &entry.fs_type, label)
+    }
+
+    fn volumes(&mut self) -> Vec<Volume> {
+        let mut volumes: Vec<(PathBuf, Volume)> = Vec::new();
+        for entry in crate::media::mounts() {
+            let Some(device) = crate::volumes::device_of(&entry) else { continue };
+            let mut point = self.drives.to_windows(&entry.target);
+            if !point.ends_with('\\') {
+                point.push('\\');
+            }
+            match volumes.iter_mut().find(|(d, _)| *d == device) {
+                Some((_, v)) => v.mount_points.push(point),
+                None => {
+                    let id = crate::volumes::uuid_of(&device).unwrap_or_else(|| device.to_string_lossy().into_owned());
+                    let name = format!("\\\\?\\Volume{{{}}}\\", crate::volumes::guid_of(&id));
+                    volumes.push((device, Volume { name, mount_points: vec![point] }));
+                }
+            }
+        }
+        for info in self.drives.list() {
+            let Some(device) = self.drives.device(info.letter) else { continue };
+            let device = std::fs::canonicalize(&device).unwrap_or(device);
+            if volumes.iter().any(|(d, _)| *d == device) {
+                continue;
+            }
+            let id = crate::volumes::uuid_of(&device).unwrap_or_else(|| device.to_string_lossy().into_owned());
+            let name = format!("\\\\?\\Volume{{{}}}\\", crate::volumes::guid_of(&id));
+            volumes.push((device, Volume { name, mount_points: Vec::new() }));
+        }
+        volumes.into_iter().map(|(_, v)| v).collect()
+    }
+
+    fn remove_drive(&mut self, drive: char, unmount: bool) -> io::Result<()> {
+        if self.drives.kind(drive).is_none() {
+            return Err(io::ErrorKind::NotFound.into());
+        }
+        if unmount && self.drives.device(drive).is_some() && !self.drives.unmount(drive) {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        self.drives.remove(drive);
+        Ok(())
+    }
+
+    fn assign_volume(&mut self, drive: char, volume: &str) -> io::Result<()> {
+        let wanted = volume.trim_end_matches('\\').to_ascii_lowercase();
+        let mut found = None;
+        for entry in crate::media::mounts() {
+            let Some(device) = crate::volumes::device_of(&entry) else { continue };
+            let id = crate::volumes::uuid_of(&device).unwrap_or_else(|| device.to_string_lossy().into_owned());
+            if format!("\\\\?\\volume{{{}}}", crate::volumes::guid_of(&id)) == wanted {
+                found = Some((device, Some(entry.target)));
+                break;
+            }
+        }
+        if found.is_none() {
+            for info in self.drives.list() {
+                let Some(device) = self.drives.device(info.letter) else { continue };
+                let id = crate::volumes::uuid_of(&device).unwrap_or_else(|| device.to_string_lossy().into_owned());
+                if format!("\\\\?\\volume{{{}}}", crate::volumes::guid_of(&id)) == wanted {
+                    found = Some((device, None));
+                    break;
+                }
+            }
+        }
+        let (device, root) = found.ok_or(io::ErrorKind::NotFound)?;
+        self.drives.assign(drive, Some(device), root);
+        match self.drives.state(drive) {
+            DriveState::Ready => Ok(()),
+            _ => Err(io::ErrorKind::PermissionDenied.into()),
+        }
     }
 
     fn newline(&self) -> &'static str {

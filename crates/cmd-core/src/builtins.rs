@@ -133,9 +133,19 @@ impl<H: Host> Interpreter<H> {
                 self.ok()
             }
             "VOL" => {
-                let drive = winpath::drive_of(self.cwd()).unwrap_or('C');
-                self.outln(io, &format!(" Volume in drive {drive} has no label."));
-                self.outln(io, " Volume Serial Number is 0000-0000");
+                let arg = rest.trim().trim_end_matches('\\');
+                let drive = match arg.as_bytes() {
+                    [] => winpath::drive_of(self.cwd()).unwrap_or('C'),
+                    [d, b':'] if d.is_ascii_alphabetic() => d.to_ascii_uppercase() as char,
+                    _ => return Some(self.fail(io, "The syntax of the command is incorrect.")),
+                };
+                if !self.drive_usable(drive, io) {
+                    return Some(Flow::Next);
+                }
+                let volume = self.host.volume(drive).unwrap_or_default();
+                for line in crate::applets::volume_lines(drive, &volume, " ") {
+                    self.outln(io, &line);
+                }
                 self.ok()
             }
             "TITLE" => {
@@ -411,11 +421,18 @@ impl<H: Host> Interpreter<H> {
             return self.ok();
         }
         if r.len() == 2 && r.ends_with(':') {
-            let d = self.cwd_of(r.as_bytes()[0].to_ascii_uppercase() as char);
+            let drive = r.as_bytes()[0].to_ascii_uppercase() as char;
+            if !self.drive_usable(drive, io) {
+                return Flow::Next;
+            }
+            let d = self.cwd_of(drive);
             self.outln(io, &d);
             return self.ok();
         }
         let target = self.abs(&r);
+        if winpath::drive_of(&target).is_some_and(|d| !self.drive_usable(d, io)) {
+            return Flow::Next;
+        }
         if !self.host.metadata(&target).is_some_and(|m| m.is_dir) {
             return self.fail(io, "The system cannot find the path specified.");
         }
@@ -438,6 +455,9 @@ impl<H: Host> Interpreter<H> {
             return self.ok();
         }
         let target = self.abs(&r);
+        if winpath::drive_of(&target).is_some_and(|d| !self.drive_usable(d, io)) {
+            return Flow::Next;
+        }
         if !self.host.metadata(&target).is_some_and(|m| m.is_dir) {
             return self.fail(io, "The system cannot find the path specified.");
         }
@@ -747,6 +767,9 @@ impl<H: Host> Interpreter<H> {
             .map(|f| f.trim_start_matches('A').trim_start_matches(':').to_string());
         let target = args.first().cloned().unwrap_or_else(|| ".".into());
         let mut full = self.abs(&target);
+        if winpath::drive_of(&full).is_some_and(|d| !self.drive_usable(d, io)) {
+            return Flow::Next;
+        }
         let mut pattern = "*".to_string();
         if !self.host.metadata(&full).is_some_and(|m| m.is_dir) {
             pattern = winpath::file_name(&full).to_string();

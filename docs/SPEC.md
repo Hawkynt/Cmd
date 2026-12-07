@@ -33,8 +33,10 @@ no `SETLOCAL`, `CALL :label`, `GOTO :EOF`, `SET /A`, `SET /P`, `IF /I`, comparis
 | **extensions** | The cmd-only behaviour of §1. |
 | **Windows path** | `X:\dir\name.ext`: the only kind of path the interpreter (the domain) speaks. |
 | **host** | The port through which the domain reaches files, programs, the console and the clock. |
-| **drive map** | The host's table from drive letters to host directories. |
-| **applet** | A Windows console tool reimplemented because its name clashes with a different Unix tool (§7). |
+| **drive map** | The host's table from drive letters to host directories, devices and disk images. |
+| **medium** | A floppy, portable disk or optical disc the host found, mounted or not. |
+| **drive state** | *ready* (its root can be read), *not ready* (a medium without a file system the host can reach) or *missing* (no such drive). |
+| **applet** | A Windows or DOS console tool reimplemented because Unix has no such tool, or one of that name doing something else (§7). |
 
 ## 3. Phases
 
@@ -242,7 +244,7 @@ passed instead.
 | `FOR` | ✅ | Plain, `/D`, `/R`, `/L`, `/F` (`eol skip delims tokens usebackq`, strings, files, command output). |
 | `GOTO`, `CALL`, `SHIFT`, `EXIT` | ✅ | `SHIFT /n`. |
 | `REM`, `::` | ✅ | |
-| `CD`/`CHDIR`, `PUSHD`, `POPD`, `X:` | ✅ | One current directory per drive. ⚠️ `PUSHD` of a UNC path does not map a drive. |
+| `CD`/`CHDIR`, `PUSHD`, `POPD`, `X:` | ✅ | One current directory per drive. A missing drive reports *The system cannot find the drive specified.*, a drive that is not ready *The device is not ready.* (ERRORLEVEL 1); COMMAND reports both as DOS did, *Invalid drive specification* and the critical-error prompt *Not ready reading drive A* / *Abort, Retry, Fail?* (`R` tries again, `A` and `F` give up). ⚠️ `PUSHD` of a UNC path does not map a drive. |
 | `MD`/`MKDIR`, `RD`/`RMDIR` | ✅ | `MD` creates intermediate directories; `RD /S /Q`. |
 | `DEL`/`ERASE` | ✅ | `/S /Q`; asks before `*`; a miss does not set ERRORLEVEL. ⚠️ `/A`, `/P` ignored. |
 | `COPY` | ⚠️ | Files, wildcards, `a+b` concatenation. `/A` `/B` text modes ignored. |
@@ -254,6 +256,7 @@ passed instead.
 | `START` | ⚠️ | Runs the program without waiting (`/WAIT` waits); no new window. |
 | `ASSOC`, `FTYPE` | ⚠️ | List all, show one, set (`.ext=type`, `type=command`), delete (`.ext=`). Seeded with cmd's own types (`.bat=batfile`, `batfile="%1" %*`, …). ⚠️ There is no registry: changes last for the session and do not make a file runnable by name. An unknown extension reports *File association not found for extension .x* (ERRORLEVEL 1), an unknown type *File type 'x' not found or no open command associated with it.* (ERRORLEVEL 2). |
 | `MKLINK` | ✅ | Symbolic link to a file, `/D` to a directory, `/H` hard link, `/J` junction (a directory symlink on Unix). Reports *symbolic link created for l <<===>> t*, *Hardlink created for …*, *Junction created for …*. A relative target stays relative. An existing link name reports *Cannot create a file when that file already exists.*; a missing argument or unknown switch *The syntax of the command is incorrect.* Both set ERRORLEVEL 1. |
+| `LH`, `LOADHIGH` | ✅ | COMMAND only: runs the rest of the line; there is no upper memory to load into. `/L:` and `/S` are skipped. |
 | `DPATH` | ✅ | `PATH`'s twin for `%DPATH%`: shows it, sets it, clears it with `DPATH ;`. Nothing on Unix searches it. |
 
 Dynamic variables: `%CD%`, `%__CD__%`, `%DATE%`, `%TIME%`, `%RANDOM%`, `%ERRORLEVEL%`,
@@ -263,8 +266,13 @@ hides them.
 ## 7. Applets
 
 On Windows these are separate programs; batch files call them by name. On Unix the same names are
-different programs (`find`, `sort`, `timeout`), so when called by their Windows name (with or
-without `.exe`) the applet runs, unless a real `.exe`/`.com`/`.bat`/`.cmd` of that name is found.
+missing or different programs (`find`, `sort`, `timeout`, `hostname`), so when called by their
+Windows name (with or without `.exe`/`.com`) the applet runs, unless a real
+`.exe`/`.com`/`.bat`/`.cmd` of that name is found. Some exist in one dialect only, as on the real
+systems: **COMMAND only** `MEM`, `JOIN`, `DELTREE`; **cmd only** `MOUNTVOL`, `NETSTAT`, `NSLOOKUP`,
+`IPCONFIG`, `HOSTNAME`, `WHOAMI`, `TASKKILL`, `ROBOCOPY`, `TASKLIST`, `WHERE`, `TIMEOUT`,
+`FINDSTR`, `PING`. In the
+other dialect the name falls through to program lookup like any unknown command.
 
 | Applet | Status | Notes |
 | --- | :---: | --- |
@@ -278,6 +286,23 @@ without `.exe`) the applet runs, unless a real `.exe`/`.com`/`.bat`/`.cmd` of th
 | `XCOPY` | ⚠️ | `/S /E /I /Q /F /L /Y /-Y /C /H /T`; prints each source path and `n File(s) copied` (`/L`: `n File(s)`). Asks *Overwrite x (Yes/No/All)?* unless `/Y` or `COPYCMD=/Y`, and *Does x specify a file name or directory name on the target (F = file, D = directory)?* for a new target without `/I`. ERRORLEVEL 0 copied, 1 nothing to copy, 4 *File not found - x*. ⚠️ `/D /U /M /A /EXCLUDE` not yet. |
 | `ROBOCOPY` | ⚠️ | `src dst [file …]`, `/S /E /MIR /PURGE /MOV /MOVE /L /XF /XD /NJH /NJS /NFL /NDL /NP`; `/R /W /MT /Z /B /NS /NC /FP /TEE /LOG:` accepted. Copies files that are new or differ in size or time. The exit code is robocopy's bit mask: 1 copied, 2 extra files at the destination, 8 failures, 16 fatal (no source). ⚠️ The job header and summary are shorter than robocopy's. |
 | `TASKLIST` | ⚠️ | `/FO TABLE|LIST|CSV`, `/NH`, `/FI "IMAGENAME eq|ne x"`, `/FI "PID eq|ne n"`; an image name matches with or without `.exe`. No match prints *INFO: No tasks are running which match the specified criteria.* Linux reads `/proc`, macOS asks `ps`. ⚠️ Session columns are always `Console` / `1`. |
+| `SUBST` | ✅ | `SUBST` lists `X:\: => C:\path`; `SUBST X: path` maps a drive letter onto a directory for the session; `SUBST X: /D` removes it. A letter in use or not substituted reports *Invalid parameter - X:*, a missing directory *Path not found - path*, a wrong argument count *Incorrect number of parameters - arg*; all ERRORLEVEL 1. |
+| `JOIN` | ✅ | COMMAND only. `JOIN` lists `A: => C:\FLOPPY`; `JOIN A: C:\FLOPPY` makes drive A appear as that directory, which must be empty or absent (it is created), and A: itself becomes *Invalid drive specification*; `JOIN A: /D` undoes it. Errors: *Directory not empty*, *Invalid parameter*. |
+| `MOUNTVOL` | ⚠️ | cmd only. Lists every mounted volume as `\\?\Volume{guid}\` with its mount points as drive paths (`*** NO MOUNT POINTS ***` for an unmounted medium); `X: /L` prints the volume of a drive; `X: /D` removes the drive letter; `X: /P` unmounts the medium and removes the letter; `X: \\?\Volume{guid}\` gives a volume a letter (mounting it if needed). The GUID is the file system UUID in GUID form (a FAT/exFAT serial is spread over the first group, the rest zero). ⚠️ `/R /N /E /S` are not supported. |
+| `LABEL` | ⚠️ | `LABEL [X:]` shows *Volume in drive X is LABEL* (*has no label*) and *Volume Serial Number is XXXX-XXXX*, then asks *Volume label (11 characters, ENTER for none)?* (32 for NTFS); `LABEL [X:]name` sets it. Linux sets labels with `fatlabel`, `exfatlabel`, `ntfslabel` or `e2label` and needs write access to the device: otherwise *Access is denied.* (ERRORLEVEL 1). `VOL` shows the same label and serial. |
+| `ATTRIB` | ✅ | `ATTRIB [+R|-R] [+A|-A] [+S|-S] [+H|-H] [path] [/S [/D]]`; lists as `A  SHR` flags in Wine's columns (path at column 13). Attributes live where Wine and Samba keep them, the `user.DOSATTRIB` extended attribute (`0x` + hex; Linux and macOS); without it a file is `A`, read-only when it has no write permission, hidden when its name starts with a dot. `+R`/`-R` also change the write permission. A miss reports *File not found - path*. |
+| `TREE` | ✅ | `TREE [path] [/F] [/A]`: *Folder PATH listing for volume LABEL* (or *Folder PATH listing*), *Volume serial number is XXXX-XXXX*, the start as `C:.` (no path given) or the upper-cased full path, then `├───`/`└───`/`│   ` lines (`/A`: `+---`, `\---`, `|   `). Files with `/F`, followed by a separator line that keeps its trailing blanks (`|   |   `). Without subfolders: *No subfolders exist*. COMMAND: *Directory PATH listing for Volume LABEL*, *Volume Serial Number is*. An invalid path: *Invalid path - PATH*. |
+| `FC` | ✅ | Line comparison ported from Wine's `fc` (LGPL): *Comparing files a and B*, then for each difference `***** name` blocks with one matching line of context before and after, closed by `*****` and a blank line; *FC: no differences encountered*. `/B` compares bytes (`00000004: 41 42`, *FC: a longer than b*), `/C` ignores case, `/N` numbers lines, `/W` compresses blanks. ERRORLEVEL 0 equal, 1 different, 2 a file could not be opened (*FC: cannot open X - No such file or folder*). ⚠️ The second name is printed as given (cmd.exe upper-cases it). |
+| `MEM` | ⚠️ | COMMAND only. MS-DOS 6.22's table (*Memory Type / Total = Used + Free*): conventional memory is a fixed 640K with 21K used, upper 0K, reserved 384K, and Extended (XMS) is the host's RAM above the first megabyte, capped at 65,535K as XMS 2.0 counted it (Linux `MemTotal`/`MemAvailable`, macOS `hw.memsize` and `vm_stat`); then *Total under 1 MB*, *Largest executable program size*, *MS-DOS is resident in the high memory area.* `/C`, `/D`, `/F`, `/M`, `/P` print the same table. |
+| `DELTREE` | ✅ | COMMAND only. `DELTREE [/Y] path…` (wildcards allowed) asks *Delete directory "x" and all its subdirectories? [yn]* or *Delete file "x"? [yn]* unless `/Y`, then prints *Deleting x...*. |
+| `HOSTNAME` | ✅ | cmd only. The host's name as the system spells it. |
+| `WHOAMI` | ⚠️ | cmd only. `computername\username`, lower case. ⚠️ `/USER`, `/GROUPS`, `/PRIV` are not supported. |
+| `IPCONFIG` | ⚠️ | cmd only. *Windows IP Configuration*, then per adapter (`Ethernet adapter name:`, `Wireless LAN adapter name:` for `wl*`) its DNS suffix, link-local IPv6, IPv6, IPv4 address, subnet mask and default gateway in cmd.exe's dotted layout; a down adapter shows *Media State . . . . . . . . . . . : Media disconnected*. `/ALL` adds description, physical address (`AA-BB-CC-DD-EE-FF`), DHCP and DNS servers. Linux reads `/sys/class/net`, `/proc/net/{if_inet6,route,ipv6_route}` and `/etc/resolv.conf`. ⚠️ `/RELEASE`, `/RENEW`, `/FLUSHDNS` report *The requested operation requires elevation.* |
+| `NETSTAT` | ⚠️ | cmd only. *Active Connections* and the `Proto  Local Address  Foreign Address  State` table; `-a` adds listening and UDP endpoints, `-n` is implied (addresses are never resolved), `-o` adds the owning PID, `-p TCP|UDP|TCPv6|UDPv6` filters. Linux reads `/proc/net/{tcp,tcp6,udp,udp6}`. States use cmd.exe's names (`LISTENING`, `ESTABLISHED`, `TIME_WAIT`, …). ⚠️ `-r`, `-e`, `-s`, an interval: not supported; other systems list nothing. |
+| `NSLOOKUP` | ⚠️ | cmd only. `NSLOOKUP name [server]` asks the DNS server itself (UDP, RFC 1035; the first `nameserver` of `/etc/resolv.conf` unless given): *Server:  name* (*UnKnown* when the server has no PTR record), *Address:  ip*, a blank line, *Non-authoritative answer:* unless authoritative, *Name:    name*, *Address:  ip* or *Addresses:  ip* with further ones indented, *Aliases:  cname*. An IP address is looked up in reverse. Failure: *\*\*\* server can't find name: Non-existent domain*. ⚠️ No interactive mode, no `-type=`. |
+| `TASKKILL` | ✅ | cmd only. `/PID n` or `/IM name` (with or without `.exe`, `*` wildcard), several allowed; `/F` kills (SIGKILL) and reports *SUCCESS: The process with PID n has been terminated.* (with `/IM`: *The process "x" with PID n has been terminated.*), without `/F` asks to end (SIGTERM): *SUCCESS: Sent termination signal to the process with PID n.* `/T` takes the children too. A miss: *ERROR: The process "x" not found.* ERRORLEVEL 0, or 128 when nothing matched. |
+| `FORMAT` | ⚠️ | `FORMAT X: [/FS:name] [/V:label] [/Q] [/F:size] [/A:size] [/Y]`. Only a removable medium (A:, B:) or a disk image drive can be formatted: anything else reports *Cannot format a drive that is not a removable medium or a disk image.* (ERRORLEVEL 4). It asks *Insert new disk for drive X:* / *and press ENTER when ready...* (COMMAND: *Insert new diskette*), unmounts the medium, writes zeros unless `/Q` (*N percent completed.*), makes the file system - `/FS:` takes every file system the host has an `mkfs.*` tool for: `FAT` (FAT12/16, `mkfs.fat`), `FAT32` (`mkfs.fat -F 32`), `EXFAT`, `NTFS`, and any other by its tool's name (`EXT4`, `BTRFS`, `XFS`, `F2FS`, …), with the label and force switches each tool takes; an unknown name reports *The X file system is not supported.*; without `/FS:` a floppy gets FAT, up to 32 GB FAT32, above that exFAT - asks for the label unless `/V:`, remounts it and prints cmd.exe's summary (*Format complete.*, total and available space, bytes per allocation unit, allocation units, bits per FAT entry, *Volume Serial Number is*) read back from the new boot sector; COMMAND prints MS-DOS 6.22's and asks *Format another (Y/N)?*. The serial comes from the date and time, as DOS made it. `/F:` (160, 180, 320, 360, 720, 1.2, 1.44, 2.88) creates or resizes a floppy image. A device we may not write is formatted through udisks (polkit) instead; failing both: *Access is denied.* ERRORLEVEL 0 done, 4 failed, 5 the user answered N. ⚠️ No bad-sector scan. |
+| `SYS` | ⚠️ | `SYS [source] X:` makes a removable medium or disk image bootable with the host's `syslinux` (the medium is unmounted for it and remounted), then copies the system files from `source` or `CMD_SYS_SOURCE` to its root and prints *System transferred*. No `syslinux`: *SYS: syslinux is not installed.*; any other failure *SYS: x*; ERRORLEVEL 1. |
 | `PING` | ⚠️ | `-n count`, `-w ms`, `-l size`, `-4`, `-6`. Loopback targets (`127.x.x.x`, `::1`, `localhost`, the computer name) are answered in-process in cmd.exe's format with one second between echoes, so `ping -n 6 127.0.0.1 >nul` waits five seconds as on Windows. Any other target goes to the system `ping` as `-c count -s size [-4] [-6]`; its output is passed through and its exit code (0 when a reply came) kept. ⚠️ `-w` only applies to loopback targets. |
 
 ## 8. The host on Unix
@@ -289,8 +314,17 @@ without `.exe`) the applet runs, unless a real `.exe`/`.com`/`.bat`/`.cmd` of th
   most 2.88 MB is a floppy (a USB floppy drive looks like any other disk). Linux reads `/sys/block`
   and `/proc/mounts`; macOS reads `mount` and calls a `cd9660`/`udf`/`cddafs` volume optical and a
   FAT/exFAT volume under `/Volumes` portable (hypothesis: no internal volume is FAT); other systems
-  get `C:` and `Z:` only. `CMD_DRIVES="C=/home/me/c;E=/mnt/data"` adds or replaces drives. A host path
-  is shown with the drive of the longest matching root, so the home directory is `C:\`.
+  get `C:` and `Z:` only. `CMD_DRIVES="C=/home/me/c;E=/mnt/data"` adds or replaces drives; an entry
+  naming a regular file (`A=~/floppy.img`), or a file that does not exist yet with an image extension
+  (`.img`, `.ima`, `.vfd`, `.flp`, `.dsk`, `.iso`, for `FORMAT /F:` to create), is a **disk image drive**. A host path is shown with the
+  drive of the longest matching root, so the home directory is `C:\`.
+- **Media that are not mounted.** A medium the host found but nobody mounted (a USB stick just
+  plugged in, a floppy or disc in its drive) still gets its letter, in the state *not ready*. The
+  first use of the drive mounts it with `udisksctl mount` (no password prompt), as Windows shows an
+  inserted medium without asking; a disk image is attached with `udisksctl loop-setup` first. When
+  that fails — an empty drive, no udisks, no permission — the drive stays *not ready*.
+- **SUBST and JOIN** change the drive map for the session only; nothing outside the interpreter sees
+  them.
 - **Case.** A path component that does not exist with its exact spelling is matched
   case-insensitively, so `CALL Lib\Helper.BAT` finds `lib/helper.bat`.
 - **Environment.** `PATH` is shown in Windows form (`Z:\usr\bin;…`) and handed back to programs in
@@ -310,7 +344,16 @@ without `.exe`) the applet runs, unless a real `.exe`/`.com`/`.bat`/`.cmd` of th
 - **Pipes and children.** The host provides OS pipes and starts programs without waiting for them,
   so both sides of a pipe run concurrently (§5.2).
 - **Links and processes.** `MKLINK` makes POSIX symbolic or hard links; `TASKLIST` reads `/proc`
-  (Linux) or `ps` (macOS).
+  (Linux) or `ps` (macOS); `TASKKILL` sends SIGTERM or SIGKILL.
+- **Startup files.** `command /p` (and `cmd /p`) emulates booting MS-DOS 6: it reads `CONFIG.SYS` from
+  `C:\` (or `CMD_CONFIG`). With a `[MENU]` block it shows *Startup Menu*, numbered `MENUITEM=block[,text]`
+  entries and `SUBMENU=block[,text]` entries (which open that block's own menu), *Enter a choice:*
+  with the `MENUDEFAULT=block[,seconds]` choice preselected and *Time remaining: n* counting down;
+  Enter takes the highlighted choice. `%CONFIG%` becomes the chosen block's name. Every `[COMMON]`
+  block and the chosen block run in file order, following `INCLUDE=block`; their `SET name=value`
+  lines set variables, every other directive (`DEVICE=`, `FILES=`, `DOS=`, `SHELL=`, `MENUCOLOR=`, …) is
+  accepted and ignored. Then `AUTOEXEC.BAT` in the same directory runs, and the prompt opens. A missing
+  `CONFIG.SYS` skips straight to `AUTOEXEC.BAT`.
 
 ## 9. Conformance corpus
 
@@ -334,9 +377,15 @@ Following the sourcing ladder of `AGENTS.md`:
 
 1. **Wine `programs/cmd`** (LGPL-2.1-or-later, compatible): used as the executable oracle for the
    corpus. No code was taken over; where its behaviour differs from cmd.exe, cmd.exe wins (§9).
+   Wine's `fc` comparison (longest common subsequence, one line of context each side) is ported to
+   Rust with attribution; Wine's `attrib` gives the flag columns and the `user.DOSATTRIB` format.
 2. ReactOS and FreeDOS command interpreters (GPL): not consulted.
 3. Microsoft's command reference (`learn.microsoft.com/windows-server/administration/windows-commands`)
-   for the documented syntax of every command and switch.
+   for the documented syntax of every command and switch; the MS-DOS 6.22 help (`HELP.COM`) and
+   *MS-DOS 6 User's Guide* for `MEM`, `JOIN`, `DELTREE`, `FORMAT`, `SYS` and the `CONFIG.SYS` menu
+   directives; RFC 1035 for the DNS messages of `NSLOOKUP`; Microsoft's FAT specification
+   (*FAT: General Overview of On-Disk Format*) for reading back the boot sector after `FORMAT`;
+   proc(5), os-release(5) and the Linux sysfs ABI for the host side.
 4. The phase model of §3 follows the analysis by Dave Benham and Jan Erik ("jeb") on Stack Overflow,
    *How does the Windows Command Interpreter (CMD.EXE) parse scripts?*, and SS64's command pages,
    each checked against Wine before being relied on.

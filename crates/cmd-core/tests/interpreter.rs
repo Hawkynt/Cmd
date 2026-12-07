@@ -21,6 +21,15 @@ struct World {
     keys: Vec<Key>,
     links: Vec<(String, String, LinkKind)>,
     processes: Vec<ProcessInfo>,
+    /// Drives that exist but hold no reachable medium.
+    not_ready: Vec<char>,
+    /// Lines the console answers with.
+    lines: Vec<String>,
+    /// `FORMAT`: the drive that may be formatted, and the (file system, label, serial) asked for.
+    formattable: Option<char>,
+    formats: Vec<(String, Option<String>, u32)>,
+    erased: u64,
+    killed: Vec<(u32, bool)>,
 }
 
 #[derive(Clone, Default)]
@@ -81,7 +90,8 @@ impl Host for FakeHost {
         if err { w.stderr.extend_from_slice(data) } else { w.stdout.extend_from_slice(data) }
     }
     fn console_read_line(&mut self) -> Option<String> {
-        None
+        let mut w = self.0.borrow_mut();
+        if w.lines.is_empty() { None } else { Some(w.lines.remove(0)) }
     }
     fn metadata(&self, path: &str) -> Option<FileInfo> {
         let w = self.0.borrow();
@@ -175,6 +185,59 @@ impl Host for FakeHost {
     }
     fn random(&mut self) -> u32 {
         4
+    }
+    fn drive_state(&mut self, drive: char) -> DriveState {
+        if self.0.borrow().not_ready.contains(&drive.to_ascii_uppercase()) {
+            return DriveState::NotReady;
+        }
+        match self.metadata(&format!("{drive}:\\")) {
+            Some(m) if m.is_dir => DriveState::Ready,
+            _ => DriveState::Missing,
+        }
+    }
+    fn memory(&self) -> Option<MemoryInfo> {
+        Some(MemoryInfo { total_kib: 16384, available_kib: 14272 })
+    }
+    fn kill(&mut self, pid: u32, force: bool) -> io::Result<()> {
+        self.0.borrow_mut().killed.push((pid, force));
+        Ok(())
+    }
+    fn file_systems(&self) -> Vec<String> {
+        vec!["FAT".into(), "FAT32".into(), "EXT4".into()]
+    }
+    fn format_prepare(&mut self, drive: char, _floppy_bytes: Option<u64>) -> io::Result<FormatTarget> {
+        if self.0.borrow().formattable != Some(drive) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        Ok(FormatTarget { size: 1_474_560, image: true })
+    }
+    fn format_erase(&mut self, _drive: char, _offset: u64, len: u64) -> io::Result<()> {
+        self.0.borrow_mut().erased += len;
+        Ok(())
+    }
+    fn format_make(&mut self, _drive: char, request: &FormatRequest) -> io::Result<Vec<u8>> {
+        self.0.borrow_mut().formats.push((
+            request.file_system.clone().unwrap_or_default(),
+            request.label.clone(),
+            request.serial,
+        ));
+        // A 1.44 MB FAT12 boot sector: 2847 clusters of 512 bytes.
+        let mut b = vec![0u8; 512];
+        b[11] = 0;
+        b[12] = 2;
+        b[13] = 1;
+        b[14] = 1;
+        b[16] = 2;
+        b[17] = 224;
+        b[19..21].copy_from_slice(&2880u16.to_le_bytes());
+        b[22] = 9;
+        b[39..43].copy_from_slice(&request.serial.to_le_bytes());
+        b[510] = 0x55;
+        b[511] = 0xAA;
+        Ok(b)
+    }
+    fn make_bootable(&mut self, _drive: char) -> io::Result<()> {
+        Err(io::ErrorKind::NotFound.into())
     }
     fn os_version(&self) -> OsVersion {
         OsVersion { name: "Ubuntu 24.04.1 LTS".into(), version: "6.8.0-49-generic".into() }
@@ -303,6 +366,37 @@ fn ver_names_the_host_operating_system() {
     assert_eq!(command.stdout(), "\nUbuntu 24.04.1 LTS Version 6.8.0-49-generic\n");
 }
 
+// Given an empty floppy drive A: and no drive Q:, cmd names each problem; COMMAND.COM says it
+// as MS-DOS did and asks Abort, Retry, Fail? until it gets an answer.
+#[test]
+fn drives_that_are_missing_or_not_ready_say_so() {
+    let host = given();
+    host.0.borrow_mut().not_ready.push('A');
+    let mut i = interpreter(&host, Options::default());
+    i.run_line("A:");
+    i.run_line("cd /d Q:\\");
+    i.run_line("pushd A:\\x");
+    i.run_line("dir A:");
+    assert_eq!(
+        host.stderr(),
+        "The device is not ready.\nThe system cannot find the drive specified.\nThe device is not ready.\nThe device is not ready.\n"
+    );
+    i.run_line("cd");
+    assert_eq!(host.stdout(), "C:\\work\n");
+
+    let dos = given();
+    dos.0.borrow_mut().not_ready.push('A');
+    dos.0.borrow_mut().keys = vec![Key::Pressed('x'), Key::Pressed('r'), Key::Pressed('f')];
+    let mut d = interpreter(&dos, Options { dialect: Dialect::Command, ..Options::default() });
+    d.run_line("A:");
+    d.run_line("Q:");
+    assert_eq!(
+        dos.stderr(),
+        "\nNot ready reading drive A\nAbort, Retry, Fail?X\n\nNot ready reading drive A\nAbort, Retry, Fail?R\n\
+         \nNot ready reading drive A\nAbort, Retry, Fail?F\nInvalid drive specification\n"
+    );
+}
+
 #[test]
 fn dynamic_variables() {
     let host = given();
@@ -369,8 +463,8 @@ fn mklink_creates_each_kind_of_link() {
 fn tasklist_filters_and_formats_the_host_processes() {
     let host = given();
     host.0.borrow_mut().processes = vec![
-        ProcessInfo { name: "bash".into(), pid: 7, memory_kib: 4096 },
-        ProcessInfo { name: "cmd".into(), pid: 42, memory_kib: 12345 },
+        ProcessInfo { name: "bash".into(), pid: 7, memory_kib: 4096, parent: 1 },
+        ProcessInfo { name: "cmd".into(), pid: 42, memory_kib: 12345, parent: 7 },
     ];
     let mut cmd = interpreter(&host, Options::default());
     cmd.run_line("tasklist /fi \"imagename eq cmd.exe\"");
@@ -405,4 +499,112 @@ fn xcopy_asks_before_overwriting() {
     assert_eq!(host.stdout(), "Overwrite C:\\work\\out\\a.txt (Yes/No/All)? n\n0 File(s) copied\n");
     cmd.run_line("echo y| xcopy a.txt out >nul");
     assert_eq!(host.0.borrow().files["C:\\WORK\\OUT\\A.TXT"].1.as_deref(), Some(&b"new"[..]));
+}
+
+// Given a CONFIG.SYS with a startup menu, when COMMAND.COM boots and the user picks 1, then
+// %CONFIG% names the chosen block, the common and chosen SET lines are set and AUTOEXEC.BAT runs.
+#[test]
+fn booting_shows_the_startup_menu_and_runs_autoexec() {
+    let host = given();
+    host.file(
+        "C:\\CONFIG.SYS",
+        "[menu]\r\nmenuitem=Normal, Normal start\r\nmenuitem=Games\r\nmenudefault=Games,5\r\n[common]\r\nSET TEMP=C:\\TEMP\r\n\
+         [Normal]\r\nSET MODE=normal\r\n[Games]\r\nSET MODE=games\r\n",
+    );
+    host.file("C:\\AUTOEXEC.BAT", "@echo off\r\necho %CONFIG% %MODE% %TEMP%\r\n");
+    host.0.borrow_mut().lines = vec!["1".into()];
+    let mut i = interpreter(&host, Options { dialect: Dialect::Command, ..Options::default() });
+    i.boot("C:\\CONFIG.SYS");
+    assert_eq!(
+        host.stdout(),
+        "\n   MS-DOS 6.22 Startup Menu\n   ════════════════════════\n\n   1. Normal start\n   2. Games\n\n   Enter a choice: 2\n\
+         Normal normal C:\\TEMP\n"
+    );
+}
+
+// Given a formattable floppy image in A:, FORMAT /Q /V:games /Y makes FAT with the label upper-cased
+// and the serial from the clock, and prints cmd.exe's summary; C: and unknown file systems are refused.
+#[test]
+fn format_makes_a_file_system_and_reports_it() {
+    let host = given();
+    host.0.borrow_mut().formattable = Some('A');
+    let mut i = interpreter(&host, Options::default());
+    i.run_line("format a: /q /v:games /y");
+    assert_eq!(host.0.borrow().formats, vec![("FAT".to_string(), Some("GAMES".to_string()), 0x1330_10EF)]);
+    assert_eq!(host.0.borrow().erased, 0);
+    assert_eq!(
+        host.stdout(),
+        [
+            "The type of the file system is FAT.",
+            "QuickFormatting 1.44M",
+            "Initializing the File Allocation Table (FAT)...",
+            "Creating file system structures.",
+            "Format complete.",
+            "         1.4 MB total disk space.",
+            "         1.4 MB are available.",
+            "",
+            "            512 bytes in each allocation unit.",
+            "          2,847 allocation units available on disk.",
+            "",
+            "             12 bits in each FAT entry.",
+            "",
+            "Volume Serial Number is 1330-10EF",
+            "",
+        ]
+        .join("\n")
+    );
+    i.run_line("format c: /y");
+    i.run_line("format a: /fs:hfs /y");
+    assert_eq!(
+        host.stderr(),
+        "Cannot format a drive that is not a removable medium or a disk image.\nThe HFS file system is not supported.\n"
+    );
+    i.run_line("echo %errorlevel%");
+    assert!(host.stdout().ends_with("4\n"));
+    i.run_line("format a: /fs:ext4 /y > nul");
+    assert_eq!(host.0.borrow().formats.last().unwrap().0, "EXT4");
+    assert_eq!(host.0.borrow().erased, 1_474_560);
+}
+
+// MEM, DELTREE and SYS are COMMAND.COM's; cmd does not know MEM.
+#[test]
+fn dos_tools_belong_to_command_com() {
+    let host = given();
+    host.dir("C:\\work\\old").file("C:\\work\\old\\a.txt", "x").dir("C:\\work\\old\\sub");
+    let mut d = interpreter(&host, Options { dialect: Dialect::Command, ..Options::default() });
+    d.run_line("deltree /y old");
+    assert!(host.0.borrow().files.keys().all(|k| !k.contains("OLD")));
+    d.run_line("mem");
+    d.run_line("sys a:");
+    let out = host.stdout();
+    assert!(out.starts_with("Deleting old...\n\nMemory Type        Total  =   Used  +   Free\n"));
+    assert!(out.contains("Extended (XMS)    15,360K    1,088K   14,272K\n"));
+    assert_eq!(host.stderr(), "SYS: syslinux is not installed.\n");
+
+    let cmd = given();
+    interpreter(&cmd, Options::default()).run_line("mem");
+    assert!(cmd.stderr().starts_with("'mem' is not recognized"));
+}
+
+// TASKKILL asks a process to end, or forces it with /F; a name nobody runs is an error (128).
+#[test]
+fn taskkill_ends_processes_by_number_and_name() {
+    let host = given();
+    host.0.borrow_mut().processes = vec![
+        ProcessInfo { name: "notepad".into(), pid: 41, memory_kib: 1, parent: 1 },
+        ProcessInfo { name: "child".into(), pid: 42, memory_kib: 1, parent: 41 },
+    ];
+    let mut i = interpreter(&host, Options::default());
+    i.run_line("taskkill /pid 42");
+    i.run_line("taskkill /f /t /im notepad.exe");
+    let code = i.run_line("taskkill /im calc.exe");
+    assert_eq!(host.0.borrow().killed, vec![(42, false), (42, true), (41, true)]);
+    assert_eq!(
+        host.stdout(),
+        "SUCCESS: Sent termination signal to the process with PID 42.\n\
+         SUCCESS: The process with PID 42 (child process of PID 41) has been terminated.\n\
+         SUCCESS: The process \"notepad.exe\" with PID 41 has been terminated.\n"
+    );
+    assert_eq!(host.stderr(), "ERROR: The process \"calc.exe\" not found.\n");
+    assert_eq!(code, 128);
 }
