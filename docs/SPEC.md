@@ -451,8 +451,9 @@ it on a Wine older than that.
 
 `tests/corpus-command/name.bat` is the COMMAND.COM corpus: each case runs as `TEST.BAT` (so `%0`
 agrees) under `command /c TEST.BAT` beside the `_*.bat` helpers, and stdout must equal `name.out`,
-**recorded from MS-DOS 6.22** with ANSI.SYS loaded (the oracle adds it to `CONFIG.SYS`); carriage
-returns before a line feed are ignored (MSCDEX ends lines with CR CR LF). Its oracle boots MS-DOS in QEMU: with `CMD_DOS_IMAGE` naming a raw
+**recorded from MS-DOS 6.22** with ANSI.SYS loaded (the oracle adds it to `CONFIG.SYS`). In both
+corpora carriage returns before a line feed are ignored: some tools end lines with CR CR LF
+(MSCDEX; reg.exe for some messages). Its oracle boots MS-DOS in QEMU: with `CMD_DOS_IMAGE` naming a raw
 hard-disk image with MS-DOS installed (not shipped — it is Microsoft's software; MS-DOS 6.22's
 Virtual PC disk converted with `qemu-img convert -O raw`) and `CMD_QEMU` or `qemu-system-i386` on the
 path, `cargo test -- --ignored` copies each case in with mtools, lets `AUTOEXEC.BAT` run it and reads

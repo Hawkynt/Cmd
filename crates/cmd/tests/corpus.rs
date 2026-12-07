@@ -59,7 +59,8 @@ fn check(tag: &str, run: impl Fn(&Path, &str) -> Option<(String, i32)>, skip: im
         let Some((out, code)) = run(&dir, &case) else { return };
         ran += 1;
         let (want_out, want_code) = expected(&case);
-        let out = out.replace("\r\n", "\n");
+        // A line ends in LF, CR LF or, from some Windows tools (reg.exe), CR CR LF.
+        let out = out.replace("\r\r\n", "\n").replace("\r\n", "\n");
         // Unix keeps only the low 8 bits of an exit status (9009 arrives as 49); Windows keeps all.
         if out != want_out || code & 0xff != want_code & 0xff {
             failures.push(format!(
