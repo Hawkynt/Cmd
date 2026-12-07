@@ -1,4 +1,5 @@
 @echo off
+:: wine-min: 11 (Wine 10 strips every quote for the path operator and keeps the name of a path ending in a separator)
 echo [%~n0] [%~x0] [%~nx0]
 if /i "%~dp0"=="%cd%\" (echo dp0 is the current folder) else echo dp0 differs
 if /i "%~f0"=="%cd%\%~nx0" echo f0 is the full path

@@ -1133,7 +1133,8 @@ impl<H: Host> Interpreter<H> {
         };
         let applet = crate::applets::lookup(&bare, self.dialect);
         if let Some(applet) = applet {
-            if !found.as_deref().is_some_and(windows_ext) {
+            // Under COMMAND the DOS tool wins over a Windows one of the same name (CHOICE /T:c,nn).
+            if self.dialect == Dialect::Command || !found.as_deref().is_some_and(windows_ext) {
                 return applet(self, rest, io);
             }
         }

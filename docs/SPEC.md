@@ -257,6 +257,11 @@ missing `name.exe` or `name.com` a native `name`. `.bat`/`.cmd` run in this inte
 get their arguments split by the Microsoft C runtime rules; on Windows the raw command line is
 passed instead.
 
+An applet (§7) runs unless the lookup found a Windows program (`.exe`, `.com`, `.bat`, `.cmd`) of
+that name — so on Windows the real `fc.exe` wins — except under COMMAND, where the DOS applet always
+wins (Windows' `choice.exe` does not take `/T:c,nn`). `cmd`/`command` not on `PATH` is this
+interpreter (`COMSPEC`).
+
 ## 6. Commands
 
 | Command | Status | Notes |
