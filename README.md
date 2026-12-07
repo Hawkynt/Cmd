@@ -1,432 +1,154 @@
-# RepositoryTemplate
+# Cmd
 
-[![License](https://img.shields.io/github/license/Hawkynt/RepositoryTemplate)](https://github.com/Hawkynt/RepositoryTemplate/blob/main/LICENSE)
-[![Language](https://img.shields.io/github/languages/top/Hawkynt/RepositoryTemplate?color=8957D5)](https://github.com/Hawkynt/RepositoryTemplate)
+[![License](https://img.shields.io/github/license/Hawkynt/Cmd)](https://github.com/Hawkynt/Cmd/blob/main/LICENSE)
+[![Language](https://img.shields.io/github/languages/top/Hawkynt/Cmd?color=8957D5)](https://github.com/Hawkynt/Cmd)
 
-<!-- The CI badge points at self-test.yml, not ci.yml: ci.yml is guarded to no-op in this repo, which
-     has no solution to build, so a badge for it would be permanently grey. There are no Release,
-     Nightly or Downloads badges either — this repo ships from the moving `v1` tag and cuts no
-     releases, so those three would read "no releases" forever. -->
-[![CI](https://github.com/Hawkynt/RepositoryTemplate/actions/workflows/self-test.yml/badge.svg?branch=main)](https://github.com/Hawkynt/RepositoryTemplate/actions/workflows/self-test.yml)
-![Last Commit](https://img.shields.io/github/last-commit/Hawkynt/RepositoryTemplate?branch=main)
-![Activity](https://img.shields.io/github/commit-activity/m/Hawkynt/RepositoryTemplate)
+[![CI](https://github.com/Hawkynt/Cmd/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Hawkynt/Cmd/actions/workflows/ci.yml)
+![Last Commit](https://img.shields.io/github/last-commit/Hawkynt/Cmd?branch=main)
+![Activity](https://img.shields.io/github/commit-activity/m/Hawkynt/Cmd)
 
-[![Stars](https://img.shields.io/github/stars/Hawkynt/RepositoryTemplate?color=FFD700)](https://github.com/Hawkynt/RepositoryTemplate/stargazers)
-[![Forks](https://img.shields.io/github/forks/Hawkynt/RepositoryTemplate?color=008080)](https://github.com/Hawkynt/RepositoryTemplate/network/members)
-[![Issues](https://img.shields.io/github/issues/Hawkynt/RepositoryTemplate)](https://github.com/Hawkynt/RepositoryTemplate/issues)
-![Code Size](https://img.shields.io/github/languages/code-size/Hawkynt/RepositoryTemplate?color=4CAF50)
-![Repo Size](https://img.shields.io/github/repo-size/Hawkynt/RepositoryTemplate?color=FF9800)
+[![Stars](https://img.shields.io/github/stars/Hawkynt/Cmd?color=FFD700)](https://github.com/Hawkynt/Cmd/stargazers)
+[![Forks](https://img.shields.io/github/forks/Hawkynt/Cmd?color=008080)](https://github.com/Hawkynt/Cmd/network/members)
+[![Issues](https://img.shields.io/github/issues/Hawkynt/Cmd)](https://github.com/Hawkynt/Cmd/issues)
+![Code Size](https://img.shields.io/github/languages/code-size/Hawkynt/Cmd?color=4CAF50)
+![Repo Size](https://img.shields.io/github/repo-size/Hawkynt/Cmd?color=FF9800)
 
-> Clean starting point for Hawkynt's C# repositories — the standard scaffolding, the shared CI pipeline, and the reusable **`nuget-publish`** Trusted Publishing action, all in one place.
+[![Release](https://img.shields.io/github/v/release/Hawkynt/Cmd)](https://github.com/Hawkynt/Cmd/releases/latest)
+[![Nightly](https://img.shields.io/github/v/release/Hawkynt/Cmd?include_prereleases&sort=date&filter=nightly-*&label=nightly&color=FF9800)](https://github.com/Hawkynt/Cmd/releases)
+[![Downloads](https://img.shields.io/github/downloads/Hawkynt/Cmd/total)](https://github.com/Hawkynt/Cmd/releases)
 
-![RepositoryTemplate](docs/hero.svg)
+> Run Windows batch files on Linux and macOS, unchanged: a reimplementation of cmd.exe and
+> COMMAND.COM that reproduces their parsing quirks, so the `.bat` your build, installer or toolchain
+> ships with simply works — no Wine, no rewrite into shell.
+
+![cmd running docs/demo.bat in a Linux terminal: delayed expansion, FOR /L, FOR /F and VER](docs/hero.svg)
 
 ## 🧭 Vision
 
-One place where the shape of a `Hawkynt/*` repository is decided, so that no repository has to decide
-it again. The scaffolding, the CI pipeline, the release machinery and the documentation conventions
-live here once and reach every consuming repo through composite actions and reusable workflows — which
-means a fix lands everywhere at once, and a repo cannot quietly drift into its own dialect.
+A batch file is a program written against one interpreter, and that interpreter's oddities are part
+of the language: percent signs expand before a line is even split, a `)` inside a block ends it, an
+`IF` swallows everything after it on the line. Cmd claims that whole language — cmd.exe with and
+without command extensions, and the COMMAND.COM dialect beneath it — and behaves the way the
+original does, not the way it is usually described. What it does not reproduce yet is written down in
+[`docs/SPEC.md`](docs/SPEC.md) and tracked there, rule by rule.
 
-The direction is that everything a house rule asserts should also be *checked*. A convention nobody
-enforces is a convention that decays: the package README rules became `package-readme`, the repository
-README rules became `repo-readme`, and whatever is currently only written down is the next candidate.
+Around the language sits the other half of the problem: a batch file assumes Windows. Cmd maps drive
+letters onto the host filesystem, finds files regardless of case, translates `PATH` and path
+arguments for native programs, and provides the handful of Windows console tools (`find`, `findstr`,
+`sort`, `timeout`, `where`, `more`) whose names mean something else on Unix.
 
 ## ✨ Features
 
-- **Reusable CI** — `dotnet-ci.yml` and `dotnet-smoke.yml` carry the whole gate; a repo's own
-  `ci.yml` is a dozen lines calling one of them.
-- **Dated releases and nightlies** — build, changelog, release notes and a grandfather-father-son
-  prune of old nightlies, as one reusable workflow.
-- **Versions from files, never tags** — `stamp-version` composes each package's version from its own
-  manifest plus the commit count of its own folder, across eight language stacks.
-- **Trusted Publishing to nuget.org** — `nuget-publish` exchanges the job's OIDC token for a
-  short-lived key and fails when a package is accepted but never becomes available.
-- **Documentation that is checked, not merely requested** — `package-readme` generates each package's
-  API reference from assembly metadata and lints the result; `repo-readme` checks the repository
-  README against the house structure and emoji vocabulary.
-- **Generated files committed from a branch push** — signed, loop-free, and refusing to touch `main`.
+- **The real parsing model** — the six phases of cmd, in cmd's order: percent expansion before
+  tokenizing, carets, quotes, blocks, greedy `IF`/`FOR` bodies, FOR variables, delayed expansion.
+- **Control flow** — `GOTO` (also into and out of blocks), `CALL :label`, `CALL file.bat`, batch
+  chaining, `SHIFT`, `SETLOCAL`/`ENDLOCAL`, `EXIT /B`, `ERRORLEVEL` and `&&`/`||`.
+- **`SET /A`** with all operators and 32-bit wrap-around, `SET /P`, substring and replacement edits.
+- **All `FOR` forms** — plain, `/D`, `/R`, `/L` and `/F` with `tokens`, `delims`, `skip`, `eol`,
+  `usebackq`, files, strings and command output.
+- **Redirection and pipes** — `>`, `>>`, `<`, `2>&1`, `NUL`; each side of a pipe runs isolated, as
+  in cmd.
+- **The file commands** — `DIR`, `COPY`, `MOVE`, `REN`, `DEL`, `MD`, `RD`, `TYPE`, `CD`, `PUSHD`.
+- **Linux-ready** — drive letters, case-insensitive paths, `#!/usr/bin/env cmd` shebangs, argument
+  translation for native programs, `CMD_EXE_RUNNER=wine` for the odd `.exe`.
+- **COMMAND.COM** — start it as `command` and extensions are off, as in DOS.
+
+## 🧩 Support matrix
+
+The full rule-by-rule list is [`docs/SPEC.md`](docs/SPEC.md); this is the summary.
+
+| Area | Status | Notes | Reference |
+| --- | :---: | --- | --- |
+| [Percent expansion](https://ss64.com/nt/syntax-args.html) (`%VAR%`, `%~dp0`, `%VAR:~n,m%`) | ✅ | | [cmd](https://learn.microsoft.com/windows-server/administration/windows-commands/cmd) |
+| [Delayed expansion](https://ss64.com/nt/delayedexpansion.html) (`!VAR!`) | ⚠️ | per command rather than per token | [setlocal](https://learn.microsoft.com/windows-server/administration/windows-commands/setlocal) |
+| Blocks, `IF`, `FOR`, `GOTO`, `CALL` | ✅ | | [for](https://learn.microsoft.com/windows-server/administration/windows-commands/for) |
+| Redirection | ✅ | | [redirection](https://learn.microsoft.com/previous-versions/windows/it-pro/windows-xp/bb490982(v=technet.10)) |
+| Pipes | ⚠️ | the left side is buffered, not streamed | |
+| Internal commands | ⚠️ | `ASSOC`, `FTYPE`, `MKLINK` missing; `DIR` and `COPY` partial | [commands](https://learn.microsoft.com/windows-server/administration/windows-commands/windows-commands) |
+| Applets (`find`, `findstr`, `sort`, `more`, `where`, `timeout`) | ⚠️ | common switches | |
+| ECHO ON command echo | ⚠️ | shows the expanded line, not cmd's re-rendering | |
+| OEM code pages | — | input is UTF-8 or Latin-1 | |
+
+`✅` full · `⚠️` partial, explained in the row · `—` unsupported.
 
 ## 📦 Installation
 
+Download the archive for your platform from the
+[latest release](https://github.com/Hawkynt/Cmd/releases/latest) (or a
+[nightly](https://github.com/Hawkynt/Cmd/releases)) and put `cmd` on your `PATH`. Linux, macOS
+and Windows on x86-64 are built; any platform Rust supports can build it from source:
+
 ```bash
-gh repo create Hawkynt/MyNewApp --template Hawkynt/RepositoryTemplate --private --clone
+cargo install --git https://github.com/Hawkynt/Cmd cmd
 ```
 
-Nothing is vendored into the new repository: it carries no `scripts/` directory, and reaches the
-tooling through `Hawkynt/RepositoryTemplate/<action>@v1`.
+For the COMMAND.COM dialect, link or copy the binary as `command`.
 
 ## 🚀 Quick start
 
-Then, in the new repo:
-
-1. Replace `ProjectName` in `AGENTS.md`, `CONTRIBUTING.md`, and `Directory.Build.props` with the real
-   solution/app name, and adjust the `TargetFramework`.
-2. Rewrite the README body from [`repo-readme/TEMPLATE.md`](repo-readme/TEMPLATE.md), then switch
-   `repo-readme: true` on in `ci.yml` and `smoke.yml` so it stays that way. Rewrite the AGENTS "What
-   this is" section too.
-3. Point the workflows at the real solution and projects (they carry `ProjectName` placeholders and a
-   guard so they no-op until then).
-4. **For GUI applications, enumerate the primary dialogs/windows, add deterministic in-app demo
-   scenarios for each, reference their screenshots from the README/docs, and make `generate.yml`
-   regenerate the full set.** Do this while the UI is built, not as a later documentation cleanup.
-   Set `repo-readme-gui: true`, which makes the hero image and the screenshot tour required.
-5. Remove any part of the pipeline the project does not need (e.g. the NuGet publish step for a
-   binary-only app).
-
-## 🧱 What's in here
-
-| Path                                    | Purpose                                                                                                                                                                          |
-| --------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `LICENSE`                               | LGPL-3.0-or-later (full LGPLv3).                                                                                                                                                 |
-| `README.md`                             | This file, and a worked example of the convention below — the canonical order lives in `repo-readme/`.                                                                           |
-| `AGENTS.md`                             | Binding working agreement for agents and contributors (commits, the loop, code style).                                                                                           |
-| `CONTRIBUTING.md`                       | Build/test/CI/release guide.                                                                                                                                                     |
-| `.editorconfig`                         | Shared formatting (LF, 2-space indent, K&R braces in C#, tabs for sln/Makefile).                                                                                                 |
-| `.gitignore`                            | .NET / IDE / test / NuGet ignores.                                                                                                                                               |
-| `Directory.Build.props`                 | Central TFM, nullable, and package/authorship metadata.                                                                                                                          |
-| `.github/FUNDING.yml`                   | Sponsors + PayPal button (pairs with the README `## ❤️ Support` section).                                                                                                         |
-| `.github/workflows/`                    | `ci` · `_build` · `nightly` · `release` — thin, and they call the actions below. Plus `self-test`, which runs *here*.                                                            |
-| `.github/workflows/dotnet-ci.yml`       | **Reusable workflow.** The whole standard CI gate; a repo's own `ci.yml` is a dozen lines calling it.                                                                            |
-| `.github/workflows/nightly-publish.yml` | **Reusable workflow.** The marker, the release and the GFS prune; only the build stays per-repo.                                                                                 |
-| `scripts/`                              | `version.pl`, `update-changelog.mjs`, `prune-nightlies.mjs`, `package-readme.cs`, `repo-readme.mjs`, `commit-generated-file.sh`, `assert-generated-file.sh` — the single copy, used by the actions. |
-| `scripts/fixtures/`                     | The package-readme and repo-readme test fixtures and their golden output.                                                                                                        |
-| `nuget-publish/`                        | Composite action: Trusted Publishing push with an acceptance check.                                                                                                              |
-| `stamp-version/`                        | Composite action: stamp per-package versions from files.                                                                                                                         |
-| `release-notes/`                        | Composite action: commit-prefix changelog / release notes.                                                                                                                       |
-| `prune-nightlies/`                      | Composite action: GFS prune of old nightly releases.                                                                                                                             |
-| `package-readme/`                       | Composite action + the package README template and rules.                                                                                                                        |
-| `repo-readme/`                          | Composite action + the repository README template, the canonical section order and the emoji vocabulary.                                                                         |
-| `commit-generated-file/`                | Composite action: put a regenerated file straight onto the working branch, signed, no secret.                                                                                    |
-| `repo-hero/`                            | Composite action: render the README hero card (`docs/hero.svg`) of a repository without a UI, from the README itself.                                                            |
-| `assert-generated-file/`                | Composite action: fail a pull request when a generated file is stale. For what cannot be committed.                                                                              |
-
-**Generated repos carry no `scripts/` directory.** The scripts live here once and reach every
-repo through the composite actions, so they cannot drift out of sync.
-
-## 📝 README conventions
-
-Three facets of one convention: the README at the repository root, the README that ships inside each
-NuGet package, and the screenshots a GUI repository owes its readers. They share one emoji vocabulary,
-and a section that appears in both conventions carries the same name and emoji in both.
-
-### Repository READMEs
-
-The README at the root of every `Hawkynt/*` repo follows one structure, and the
-[`repo-readme`](repo-readme/) action enforces it. Nothing is copied into a consumer repo; the repo
-opts in on the shared workflow:
-
-```yaml
-    with:
-      repo-readme: true
-      repo-readme-gui: true     # the repo ships a user interface
+```bash
+cat > hello.bat <<'EOF'
+@echo off
+setlocal enabledelayedexpansion
+for /l %%i in (1,1,3) do (
+  set /a square=%%i*%%i
+  echo %%i squared is !square!
+)
+EOF
+cmd hello.bat
 ```
 
-The README is a funnel. The pitch and one hero image catch the reader, `## 🧭 Vision` and
-`## ✨ Features` say what the thing is, `## 📦 Installation` and `## 🚀 Quick start` get them running,
-`## 🖼️ Screenshots` and the free band go deeper, and everything a *contributor* needs closes the
-file. The checker reads the frame, the section order, the emoji vocabulary, the Support and License
-bodies — which it takes from `.github/FUNDING.yml`, so the README and the Sponsor button can no
-longer disagree — and every relative link.
-
-Relative links are *correct* here, which is the one place this convention deliberately contradicts the
-package one below: a repo README renders on github.com, where `[LICENSE](LICENSE)` survives a fork and
-an absolute blob URL does not.
-
-[`repo-readme/README.md`](repo-readme/README.md) is the single home of the canonical order and the
-emoji vocabulary, and [`repo-readme/TEMPLATE.md`](repo-readme/TEMPLATE.md) is the skeleton to copy.
-
-### Package READMEs
-
-Every NuGet package published from a `Hawkynt/*` repo follows one template, and the
-[`package-readme`](package-readme/) action enforces it. The template is **never copied into a
-consumer repo** — no `docs/` folder, no vendored script; the repo just calls the action:
-
-```yaml
-      - name: Check package READMEs
-        uses: Hawkynt/RepositoryTemplate/package-readme@v1
+```text
+1 squared is 1
+2 squared is 4
+3 squared is 9
 ```
 
-It also generates each package's API reference — every public and protected type and member, read
-from the built assembly's metadata and merged with its XML docs, with show-off examples taken from
-`<example>` tags in the source. It is written to the package's own **`REFERENCE.md`**, and the
-README's `## 📚 API reference` section carries one line pointing at it. Both are committed, and the
-check fails when either no longer matches the assembly, so the reference cannot quietly go stale.
+`cmd /c "echo %OS% & ver"` runs one command line, `cmd` alone opens the prompt, and a batch file
+starting with `#!/usr/bin/env cmd` runs directly once it is executable.
 
-The reference is a file of its own because it outgrew the README: `FrameworkExtensions.Corlib`
-generates about 973 KB across 382 types, and a README that size is not a README — nuget.org truncates
-it and the paragraphs a consumer needs first are buried under four hundred types. The pointer is an
-absolute URL, because a package README renders on nuget.org where a relative link resolves nowhere.
+## ⚙️ Configuration
 
-### GUI screenshots
+| Variable | Effect |
+| --- | --- |
+| `CMD_DRIVES` | Extra drive letters: `C=/home/me/c;D=/mnt/data`. `Z:` is always `/` unless redefined. |
+| `CMD_EXE_RUNNER` | Program that runs Windows `.exe`/`.com` files, e.g. `wine`. |
 
-A GUI repository does **not** satisfy its documentation obligation with one startup-window picture.
-The README/docs must show the application's primary user-facing surfaces: every main top-level
-window or dialog that represents a distinct workflow or substantial state should have its own
-committed screenshot. That normally includes the main window and, where the application has them,
-settings/preferences, import/open/add flows, editors/configuration dialogs, export/save/publish
-flows, previews/results/reports, substantial wizards, and other first-class work surfaces. Trivial
-message boxes, confirmation prompts, and visually duplicate variants are not separate documentation
-surfaces.
+Switches follow cmd: `/C`, `/K`, `/Q`, `/E:ON|OFF`, `/V:ON|OFF`.
 
-The screenshots are generated product documentation, not manually staged marketing art. **The
-application itself must provide deterministic demo scenarios for them.** A documentation-only
-command-line mode, internal entry point, or equivalent mechanism should be able to open each target
-surface with plausible demo data and capture the real production UI without operator interaction.
-The exact command is project-specific; the requirements are not:
+## 🏗️ Architecture
 
-- Reuse the production controls and the real presenter/view-model/domain objects. Do not paint fake
-  rows over a form, stitch images, or keep a second screenshot-only mock UI that can drift away from
-  the application.
-- Give the screenshot something worth looking at. Use representative, believable data: multiple
-  items/rows where appropriate, meaningful names and values, different statuses, optional fields,
-  pending edits, warnings, conversions, edge cases, or other states that demonstrate what the
-  surface actually does. An empty dialog is reproducible but useless.
-- Keep every scenario deterministic and safe for CI: fixed values/seeds/timestamps, no personal data,
-  no live network/cloud dependency, and no required third-party executable when equivalent
-  pre-parsed or in-memory data can drive the production UI.
-- Make the scenarios independently addressable so CI can capture every primary surface directly.
-  Adding or materially changing a primary dialog/window means adding or refreshing its demo scenario
-  and screenshot in the same pull request.
-- Keep images in a predictable location such as `screenshots/` or `docs/screenshots/`, use
-  descriptive kebab-case filenames, and reference them from README/docs with useful alt text. Text
-  remains authoritative; screenshots complement it rather than becoming the only documentation.
+Two crates. `cmd-core` is the domain — the phases, the parser, the interpreter, the built-ins and
+the applets — and depends on nothing but the standard library; it reaches files, programs, the
+console and the clock only through the `Host` trait, and speaks only Windows paths. `cmd` is the
+binary: it parses the command line and implements `Host` for the real operating system, which is
+where drive letters become directories and case-insensitive lookup happens. The in-memory host in
+`crates/cmd-core/tests` shows the domain running without any OS at all.
 
-GitHub's own documentation follows the same broad principle: screenshots should make UI easier to
-understand, use descriptive filenames, include enough surrounding context to orient the reader, and
-carry alt text. The house rule here is intentionally stronger for application repositories: primary
-product surfaces are part of the product documentation and are therefore expected to be shown.
+## ⚠️ Limitations
 
-All of these screenshots belong in `generate.yml`. A working-branch push should build the app once,
-produce every expected screenshot, sanity-check the files, and commit each changed generated image
-through `commit-generated-file@v1`. Do not leave secondary dialogs as manually refreshed images just
-because the startup window already has automation.
+- A pipe buffers its left side completely before the right side starts.
+- Exit statuses above 255 are truncated by Unix (`9009` arrives as `49`).
+- Console colors, `TITLE` outside a terminal and `PAUSE`'s single-key wait are approximations.
+- The `.bat`/`.cmd` difference in when built-ins clear `ERRORLEVEL` is not modelled.
 
-## 🚦 When things run
+## 🛠️ Building
 
-Each stage does the cheapest thing that is still true. **A push to `main` is forbidden** — the
-`main through the merge train` ruleset (`scripts/apply-ruleset.sh`) takes changes only from the merge
-train, which merges a pull request only once its batch passed the full battery.
-
-| Event                            | What runs                                                                                                                                                                                                                       | Cost           |
-| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------- |
-| Push to a working branch         | `smoke.yml` — the reduced battery: one OS, fast tests only. And `generate.yml` — regenerates the derived files (screenshots, tables, docs), commits them **straight back onto that branch** and dispatches `smoke.yml` again. | two small jobs |
-| Pull request opened              | Nothing new. A green `smoke.yml` on its head is its ticket to board the train; a fork's pull request runs `smoke.yml` itself.                                                                                                 | —              |
-| The merge train                  | `train.yml` — squashes up to eight eligible pull requests onto `main`, runs `ci.yml` (every OS, every category, coverage) **once on the batch**, and merges them. Yours automatically, anybody else's after you comment `/merge`. | the matrix, once per batch |
-| Merge to `main`                  | `nightly.yml` — builds and publishes the nightly. It does not re-test. And `generate.yml` again, on `main`: what changed comes back as a `generated` pull request the next train merges, so docs and images never lag behind. | one build + one small job |
-| Manual dispatch                  | `release.yml` — runs CI itself, packs, publishes, tags.                                                                                                                                                                         | everything     |
-
-The train is what turns a backlog into a stream. Pull requests that turn green while a batch runs wait
-for the next one, so batches grow exactly as fast as the full battery is slow, and the expensive tier
-runs once per batch instead of once per pull request. A red batch is re-run once, then halved until
-the culprit is alone; it gets a failed `train/full` status and a comment, and every innocent half lands
-on the way. Because the tested tree is the tree that lands, two separately green pull requests can no
-longer break `main` between them. The full rules are in `CONTRIBUTING.md`, "The merge train".
-
-The generation stage is what keeps the battery honest without making it expensive. By the time a
-pull request exists the derived files are already part of it, so the battery only has to *test*.
-
-The smoke stage is what keeps the battery from being *misused*. Without a fast answer on push, the
-way to find out whether your code compiles is to open a pull request — which runs the expensive tier
-ten times per change instead of once. So a push gets one OS and the quick tests, in minutes.
-
-**A test is in the fast tier unless it says otherwise.** It opts out with `[Category("Slow")]`, or
-with one of the categories that are slow by nature — `EndToEnd`, `OsIntegration`, `ExternalInterop`,
-`PolyglotInterop`, `Performance`. That direction matters: tagging every *fast* test would mean
-touching thousands of them and remembering each new one, and the one somebody forgets would drop out
-of the fast tier silently. Opting out **defers** a test and never skips one — the pull request runs
-everything. `CONTRIBUTING.md` has the table and the two rules that keep the tiers honest.
-
-Three properties make committing from a branch push safe, and all three are load-bearing:
-
-1. **The commit goes through the contents API, so GitHub signs it.** A commit made by `git` on a
-   runner is unsigned, and `required_signatures` is evaluated over a pull request's *commits* — a
-   squash merge does not launder it — so an unsigned commit would make the branch unmergeable later.
-   Measured with a probe, not assumed.
-2. **A `GITHUB_TOKEN` generated-file commit cannot recursively trigger another `push` workflow.**
-   There is therefore no generation loop. For a branch that already belongs to an open pull request,
-   GitHub can still emit a `pull_request/synchronize` run in `action_required` state for the bot
-   commit. A pull request boards the merge train only with a green `smoke.yml` on its *head*, so
-   `generate.yml` must `workflow_dispatch` the repo's `smoke.yml` after the generated commit; no PAT
-   or separate GitHub App secret is required.
-3. **It refuses to touch the default branch.**
-
-Nothing runs on a push to `main` except the nightly. The train already ran the full battery on
-exactly the tree that landed, and checks after landing that it did.
-
-A repo's `smoke.yml` is shorter still:
-
-```yaml
-on:
-  push:
-    branches-ignore: [main, merge-train]
-  pull_request:
-    branches: [main]
-
-jobs:
-  smoke:
-    # The pull_request event is for forks only: a branch of this repo ran it on push.
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
-    uses: Hawkynt/RepositoryTemplate/.github/workflows/dotnet-smoke.yml@v1
-    with:
-      solution: MyThing.sln
-      dotnet-version: '10.0.x'
+```bash
+cargo build --release
+cargo test                       # the fast tier: unit tests and the conformance corpus
+cargo test -- --include-ignored  # everything, including the Wine oracle (needs wine)
 ```
 
-A repo's `ci.yml` should be a dozen lines — the full battery, dispatched by the train:
+## 🤝 Contributing
 
-```yaml
-on:
-  workflow_call: {}
-  workflow_dispatch: {}
+Behaviour changes start in [`docs/SPEC.md`](docs/SPEC.md) and a corpus case in `tests/corpus`; see
+[`CONTRIBUTING.md`](CONTRIBUTING.md) and [`AGENTS.md`](AGENTS.md).
 
-permissions:
-  contents: read
+## 🆘 Getting Help
 
-jobs:
-  ci:
-    uses: Hawkynt/RepositoryTemplate/.github/workflows/dotnet-ci.yml@v1
-    with:
-      solution: MyThing.sln
-      dotnet-version: '10.0.x'
-      os-matrix: '["ubuntu-latest","windows-latest"]'
-```
-
-A GUI repo's `generate.yml` should generate the whole documented surface set, not a single ceremonial
-image. For example:
-
-```yaml
-on:
-  push:
-    branches-ignore: [main, merge-train]
-  # The merge train dispatches it on main after every landing; commit-generated-file then proposes
-  # whatever changed as a `generated` pull request, which the next train merges.
-  workflow_dispatch: {}
-
-permissions:
-  actions: write
-  contents: write
-  pull-requests: write
-
-jobs:
-  screenshots:
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v4
-      # Build once, then use the application's own deterministic demo mode for every primary surface.
-      - run: dotnet build MyThing/MyThing.csproj -c Release
-      - run: |
-          ./MyThing/bin/Release/net10.0-windows/MyThing.exe --screenshot-demo=main:docs/screenshots/main-window.png
-          ./MyThing/bin/Release/net10.0-windows/MyThing.exe --screenshot-demo=settings:docs/screenshots/settings.png
-          ./MyThing/bin/Release/net10.0-windows/MyThing.exe --screenshot-demo=editor:docs/screenshots/editor.png
-      # Validate every expected image before committing any of them.
-      - name: Validate screenshots
-        shell: pwsh
-        run: |
-          @(
-            'docs/screenshots/main-window.png',
-            'docs/screenshots/settings.png',
-            'docs/screenshots/editor.png'
-          ) | ForEach-Object {
-            if (-not (Test-Path $_)) { throw "Missing generated screenshot: $_" }
-            if ((Get-Item $_).Length -lt 10000) { throw "Implausibly small screenshot: $_" }
-          }
-      # A repository without a UI renders its hero card instead of screenshots:
-      #   - uses: Hawkynt/RepositoryTemplate/repo-hero@v1
-      #   - uses: Hawkynt/RepositoryTemplate/commit-generated-file@v1
-      #     with: { file: docs/hero.svg, message: '* docs: regenerate the README hero card' }
-      # One call for the whole surface set: each changed picture becomes its own signed commit, and the
-      # gate is dispatched once for the new head. Run on main (the refresh after a landing), the same
-      # call proposes the pictures as a `generated` pull request instead.
-      - uses: Hawkynt/RepositoryTemplate/commit-generated-file@v1
-        with:
-          file: docs/screenshots/*.png
-          message: '* refresh the screenshots'
-```
-
-Anything exotic — a filesystem driver, a GTK autopilot, an AOT publish — stays a job in the repo's
-own `ci.yml` beside the call. "Most of it", not all of it.
-
-## 🔢 Versioning model
-
-Two independent numbers, and they answer different questions:
-
-- **Repo marker** — releases tag `vYYYYMMDD`, nightlies `nightly-YYYYMMDD`. Never derived from a git
-  tag's contents; it is just the date the release was cut.
-- **Package version** — `MAJOR.MINOR.PATCH` from the package's own manifest, plus a build number that
-  is **the commit count of that manifest's parent folder**. Two NuGet packages in sibling folders
-  therefore get different build numbers reflecting only their own churn, and a package whose folder
-  did not change composes the identical version again — so `--skip-duplicate` re-uses what is already
-  published instead of republishing everything.
-
-`scripts/version.pl` reads the base from whichever manifest a repo actually has:
-
-| Stack      | File                                 | Field                            | Composed      |
-| ---------- | ------------------------------------ | -------------------------------- | ------------- |
-| .NET       | `*.csproj` / `Directory.Build.props` | `<Version>`                      | `X.Y.Z.BUILD` |
-| Node       | `package.json`                       | `"version"`                      | `X.Y.Z+BUILD` |
-| PHP        | `composer.json`                      | `"version"`                      | `X.Y.Z+BUILD` |
-| Rust       | `Cargo.toml`                         | `[package] version`              | `X.Y.Z+BUILD` |
-| Perl       | `*.pm`                               | `$VERSION`                       | `X.Y.Z.BUILD` |
-| C/C++      | `CMakeLists.txt`                     | `project(… VERSION …)`           | `X.Y.Z.BUILD` |
-| QuickBASIC | `*.SUB` / `*.BAS`                    | `%…_VERSION_MAJOR/_MINOR/_PATCH` | `X.Y.Z.BUILD` |
-| any        | root `VERSION`                       | the file's contents              | `X.Y.Z.BUILD` |
-
-Node, PHP and Rust are SemVer, which rejects a fourth numeric component, so their build number lands
-in build metadata (`+BUILD`). A repo with no manifest of its own just needs a root `VERSION` file.
-`.NET` projects may inherit their base from the nearest ancestor `Directory.Build.props`; the build
-number then follows the *declaring* file's folder.
-
-## 🧰 Composite actions
-
-Eight of them, each doing one thing and each called by tag, never copied: `nuget-publish`,
-`stamp-version`, `release-notes`, `prune-nightlies`, `package-readme`, `repo-readme`,
-`commit-generated-file` and `assert-generated-file`.
-
-Only `package-readme` and `repo-readme` carry a README of their own, because both own a convention
-that has to be written down somewhere. The other six document themselves through the `description`
-of every input in their `action.yml`, and `nuget-publish` is spelled out below because it is the one
-with a policy to configure on the far side.
-
-### `nuget-publish`
-
-Publishes packages to nuget.org over
-[Trusted Publishing](https://learn.microsoft.com/nuget/nuget-org/trusted-publishing): it exchanges
-the job's GitHub OIDC token for a short-lived API key, pushes every `.nupkg` and `.snupkg` in a
-directory, then polls the flat-container index and **fails if a package was accepted but never became
-available** (the silent-rejection case). When no Trusted Publishing policy is configured it falls
-back to a stored API key.
-
-```yaml
-jobs:
-  publish-nuget:
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      id-token: write          # required for Trusted Publishing
-    steps:
-      - uses: actions/download-artifact@v4
-        with: { name: nuget-packages, path: dist-nuget }
-      - uses: actions/setup-dotnet@v4
-        with: { dotnet-version: '10.0.x' }
-
-      - uses: Hawkynt/RepositoryTemplate/nuget-publish@v1
-        with:
-          packages-path: dist-nuget
-          user: ${{ secrets.NUGET_USER }}
-          nuget-token: ${{ secrets.NUGET_TOKEN }}   # optional fallback
-```
-
-Trusted Publishing needs a policy on nuget.org (your username ▸ Trusted Publishing) naming the
-repository and the workflow file that calls the action.
-
-| Input             | Required | Default                               | Description                                               |
-| ----------------- | -------- | ------------------------------------- | --------------------------------------------------------- |
-| `packages-path`   | yes      | —                                     | Directory holding the `.nupkg`/`.snupkg` files to push.   |
-| `user`            | no       | `""`                                  | nuget.org account name for Trusted Publishing.            |
-| `nuget-token`     | no       | `""`                                  | Fallback API key, used only when no policy is configured. |
-| `source`          | no       | `https://api.nuget.org/v3/index.json` | Push source.                                              |
-| `timeout-seconds` | no       | `900`                                 | How long to wait for availability before failing.         |
+Open an [issue](https://github.com/Hawkynt/Cmd/issues) with the smallest batch file that behaves
+differently from cmd.exe, what cmd.exe prints, and what Cmd prints.
 
 ## ❤️ Support
 

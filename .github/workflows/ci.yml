@@ -1,14 +1,12 @@
 name: CI
 
-# The full battery. Rename ProjectName.sln below to this repo's solution.
+# The full battery. It does NOT run on a pull request or on a push to main: the merge train
+# (train.yml) dispatches it on the `merge-train` branch, once for a whole batch of pull requests that
+# each passed smoke.yml, and merges the batch when it is green. `workflow_call` stays, because
+# release.yml runs this as its own first gate. See CONTRIBUTING.md, "The merge train".
 #
-# It does NOT run on a pull request or on a push to main. The merge train (train.yml) dispatches it on
-# the `merge-train` branch, once for a whole batch of pull requests that each passed smoke.yml, and
-# merges the batch when it is green. `workflow_call` stays, because release.yml runs this as its own
-# first gate. See CONTRIBUTING.md, "The merge train".
-#
-# Almost everything lives in the shared reusable workflow; a repo with something exotic keeps that
-# one job here and lets the shared one do the rest. Repo-specific jobs go in this file, next to `ci`.
+# Every test tier runs somewhere: the fast tier on every OS, the #[ignore]d tiers (the Wine oracle,
+# category ExternalInterop) on Linux, where Wine is installable.
 on:
   workflow_call: {}
   workflow_dispatch: {}
@@ -17,16 +15,49 @@ on:
 permissions:
   contents: read
 
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
+  CARGO_TERM_COLOR: always
+
 jobs:
-  # The `if:` guard keeps this from running in RepositoryTemplate itself, which has no solution to
-  # build. It is harmless in generated repos: their name never equals the template's.
-  ci:
-    if: ${{ github.repository != 'Hawkynt/RepositoryTemplate' }}
-    uses: Hawkynt/RepositoryTemplate/.github/workflows/dotnet-ci.yml@v1
-    with:
-      solution: ProjectName.sln
-      dotnet-version: '10.0.x'
-      os-matrix: '["ubuntu-latest","windows-latest"]'
-      # Switch on together with the pull request that makes this repo's README follow the house
-      # convention (repo-readme/README.md), and add `repo-readme-gui: true` if it ships a UI.
-      repo-readme: false
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all -- --check
+        if: matrix.os == 'ubuntu-latest'
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test --all
+
+  oracle:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install Wine (the cmd oracle)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends wine64 wine
+          wine --version
+      - name: Every tier, the Wine oracle included
+        env:
+          WINEDEBUG: -all
+        run: cargo test --all -- --include-ignored
+
+  readme:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Hawkynt/RepositoryTemplate/repo-readme@v1

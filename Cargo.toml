@@ -1,0 +1,15 @@
+[workspace]
+resolver = "3"
+members = ["crates/cmd-core", "crates/cmd"]
+
+[workspace.package]
+edition = "2024"
+license = "LGPL-3.0-or-later"
+repository = "https://github.com/Hawkynt/Cmd"
+authors = ["Hawkynt"]
+rust-version = "1.87"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true

@@ -1,0 +1,1510 @@
+//! The interpreter: batch frames, the read–expand–parse–execute loop, control flow and the
+//! execution of the tree phase 2 builds.
+
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::io::{BufRead, Cursor, Write};
+use std::rc::Rc;
+
+use crate::argv::{split_batch_args, split_program_args};
+use crate::ast::*;
+use crate::env::Environment;
+use crate::expand::{self, Expander};
+use crate::host::*;
+use crate::parse::{self, Line, ParseError, is_delim};
+use crate::winpath;
+
+/// How deep CALLs may nest before batch processing is aborted, as cmd aborts it.
+pub const MAX_FRAMES: usize = 700;
+
+/// Which interpreter is being emulated.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Dialect {
+    /// cmd.exe: command extensions on by default.
+    Cmd,
+    /// COMMAND.COM: no extensions, no delayed expansion.
+    Command,
+}
+
+/// How the interpreter starts.
+#[derive(Clone, Debug)]
+pub struct Options {
+    pub dialect: Dialect,
+    pub extensions: bool,
+    pub delayed: bool,
+    pub echo: bool,
+    /// What `%CMDCMDLINE%` reports.
+    pub command_line: String,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self { dialect: Dialect::Cmd, extensions: true, delayed: false, echo: true, command_line: String::new() }
+    }
+}
+
+/// A loaded batch file and its labels.
+#[derive(Debug)]
+pub struct Script {
+    /// The full Windows path.
+    pub path: String,
+    pub lines: Vec<String>,
+    labels: Vec<(usize, String)>,
+}
+
+impl Script {
+    /// Builds a script from its text. Line endings may be CRLF or LF; a leading `#!` line is
+    /// blanked so a batch file can carry a shebang.
+    pub fn from_text(path: &str, text: &str) -> Self {
+        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+        let mut lines: Vec<String> = text.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l).to_string()).collect();
+        if text.ends_with('\n') {
+            lines.pop();
+        }
+        if lines.first().is_some_and(|l| l.starts_with("#!")) {
+            lines[0].clear();
+        }
+        let labels = lines
+            .iter()
+            .enumerate()
+            .filter_map(|(i, l)| {
+                let t = l.trim_start_matches(|c: char| is_delim(c) || c == '@');
+                let name = t.strip_prefix(':')?;
+                Some((i, label_name(name)))
+            })
+            .collect();
+        Self { path: path.to_string(), lines, labels }
+    }
+
+    /// The line of label `name`, searching from `from` to the end and then from the top.
+    pub fn find_label(&self, name: &str, from: usize) -> Option<usize> {
+        let name = label_name(name);
+        let after = self.labels.iter().find(|(i, l)| *i >= from && *l == name);
+        let before = || self.labels.iter().find(|(_, l)| *l == name);
+        after.or_else(before).map(|(i, _)| *i)
+    }
+}
+
+/// A label as compared: up to the first delimiter, upper-cased.
+fn label_name(text: &str) -> String {
+    let text = text.trim_start_matches(':');
+    let end = text.find(|c: char| is_delim(c) || "&|<>+:".contains(c)).unwrap_or(text.len());
+    text[..end].to_uppercase()
+}
+
+/// Decodes a batch file: UTF-8 when it is valid, otherwise byte-per-character.
+pub fn decode(bytes: &[u8]) -> String {
+    match std::str::from_utf8(bytes) {
+        Ok(s) => s.to_string(),
+        Err(_) => bytes.iter().map(|&b| b as char).collect(),
+    }
+}
+
+/// The three standard streams of a command.
+#[derive(Clone)]
+pub struct Io {
+    pub stdin: Source,
+    pub stdout: Sink,
+    pub stderr: Sink,
+}
+
+impl Io {
+    pub fn console() -> Self {
+        Self { stdin: Source::Console, stdout: Sink::Console, stderr: Sink::ConsoleErr }
+    }
+}
+
+/// What a command asks of the code running it.
+#[derive(Clone, Debug)]
+pub enum Flow {
+    Next,
+    Goto(String),
+    /// `GOTO :EOF` or `EXIT /B`: leave the current batch frame.
+    Return,
+    /// `EXIT`: end the interpreter.
+    Exit(i32),
+    /// A syntax error or a missing label: all batch processing stops.
+    Abort,
+    /// A batch file run without CALL replaces the running one.
+    Chain {
+        script: Rc<Script>,
+        arg0: String,
+        args: String,
+    },
+}
+
+struct Frame {
+    script: Rc<Script>,
+    pos: usize,
+    args: Vec<String>,
+    all_args: String,
+    locals_base: usize,
+    /// `%0` still names the script itself (no SHIFT has moved it).
+    arg0_is_script: bool,
+}
+
+#[derive(Clone)]
+struct LocalState {
+    env: Environment,
+    delayed: bool,
+    extensions: bool,
+    cwd: String,
+    drive_cwds: HashMap<char, String>,
+}
+
+/// The interpreter, over any [`Host`].
+pub struct Interpreter<H: Host> {
+    pub host: H,
+    pub env: Environment,
+    pub(crate) cwd: String,
+    pub(crate) drive_cwds: HashMap<char, String>,
+    pub echo: bool,
+    pub(crate) delayed: bool,
+    pub(crate) extensions: bool,
+    pub(crate) dialect: Dialect,
+    pub errorlevel: i32,
+    /// Success of the last command, for `&&` and `||`.
+    pub(crate) last_code: i32,
+    frames: Vec<Frame>,
+    locals: Vec<LocalState>,
+    pub(crate) for_vars: Vec<(char, String)>,
+    pub(crate) dir_stack: Vec<String>,
+    pub(crate) command_line: String,
+    rng: Cell<u32>,
+    exit: Option<i32>,
+}
+
+impl<H: Host> Interpreter<H> {
+    /// A new interpreter in `cwd` (a Windows path) with the given environment.
+    pub fn new(mut host: H, env: Environment, cwd: &str, options: Options) -> Self {
+        let seed = host.random() | 1;
+        let extensions = options.extensions && options.dialect == Dialect::Cmd;
+        let mut me = Self {
+            host,
+            env,
+            cwd: winpath::normalize(cwd),
+            drive_cwds: HashMap::new(),
+            echo: options.echo,
+            delayed: options.delayed && extensions,
+            extensions,
+            dialect: options.dialect,
+            errorlevel: 0,
+            last_code: 0,
+            frames: Vec::new(),
+            locals: Vec::new(),
+            for_vars: Vec::new(),
+            dir_stack: Vec::new(),
+            command_line: options.command_line,
+            rng: Cell::new(seed),
+            exit: None,
+        };
+        if me.env.get("PROMPT").is_none() {
+            me.env.set("PROMPT", "$P$G");
+        }
+        if me.env.get("PATHEXT").is_none() {
+            me.env.set("PATHEXT", ".COM;.EXE;.BAT;.CMD");
+        }
+        me
+    }
+
+    /// The current directory.
+    pub fn cwd(&self) -> &str {
+        &self.cwd
+    }
+
+    /// The exit code once `EXIT` ran.
+    pub fn exit_requested(&self) -> Option<i32> {
+        self.exit
+    }
+
+    // ------------------------------------------------------------------ entry points
+
+    /// Runs a batch file (Windows path) with its parameters; returns the exit code.
+    pub fn run_batch(&mut self, path: &str, arg0: &str, args: &str) -> i32 {
+        let full = self.abs(path);
+        let script = match self.load_script(&full) {
+            Some(s) => s,
+            None => {
+                self.errln_console("The system cannot find the file specified.");
+                return 1;
+            }
+        };
+        match self.call_batch(script, 0, arg0, args) {
+            Flow::Exit(code) => {
+                self.exit = Some(code);
+                code
+            }
+            _ => self.errorlevel,
+        }
+    }
+
+    /// Runs one command line in command-line mode (`/C`, `/K`, the prompt).
+    pub fn run_line(&mut self, text: &str) -> i32 {
+        let expanded = expand::percent(text, false, self);
+        match parse::parse_line(&expanded) {
+            Ok(line) => {
+                let flow = self.exec(&line.node, &Io::console());
+                self.finish_top_flow(flow);
+            }
+            Err(e) => {
+                self.errln_console(&e.to_string());
+                self.errorlevel = 255;
+            }
+        }
+        self.exit.unwrap_or(self.errorlevel)
+    }
+
+    fn finish_top_flow(&mut self, flow: Flow) {
+        match flow {
+            Flow::Exit(code) => self.exit = Some(code),
+            Flow::Chain { script, arg0, args } => {
+                if let Flow::Exit(code) = self.call_batch(script, 0, &arg0, &args) {
+                    self.exit = Some(code);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The interactive prompt: reads, runs and repeats until EXIT or end of input.
+    pub fn repl(&mut self) -> i32 {
+        loop {
+            if self.echo {
+                let prompt = format!("{}{}", self.host.newline(), self.render_prompt());
+                self.host.console_write(false, prompt.as_bytes());
+            }
+            let Some(mut text) = self.host.console_read_line() else { break };
+            while parse::parse_line(&expand::percent(&text, false, self)) == Err(ParseError::Incomplete) {
+                self.host.console_write(false, b"More? ");
+                match self.host.console_read_line() {
+                    Some(more) => {
+                        text.push('\n');
+                        text.push_str(&more);
+                    }
+                    None => break,
+                }
+            }
+            self.run_line(&text);
+            if let Some(code) = self.exit {
+                return code;
+            }
+        }
+        self.errorlevel
+    }
+
+    // ------------------------------------------------------------------ batch frames
+
+    pub(crate) fn load_script(&mut self, full: &str) -> Option<Rc<Script>> {
+        let bytes = self.host.read_file(full).ok()?;
+        let path = self.host.canonicalize(full).unwrap_or_else(|| full.to_string());
+        Some(Rc::new(Script::from_text(&path, &decode(&bytes))))
+    }
+
+    pub(crate) fn in_batch(&self) -> bool {
+        !self.frames.is_empty()
+    }
+
+    /// Runs `script` from line `start` as a new frame (CALL, or the top-level batch).
+    pub(crate) fn call_batch(&mut self, script: Rc<Script>, start: usize, arg0: &str, args: &str) -> Flow {
+        if self.frames.len() >= MAX_FRAMES {
+            let msg = format!(
+                "******  B A T C H   R E C U R S I O N  exceeds STACK limits ******\nRecursion Count={}, Stack Usage=90 percent\n******       B A T C H   PROCESSING IS   A B O R T E D      ******",
+                self.frames.len()
+            );
+            self.errln_console(&msg);
+            return Flow::Abort;
+        }
+        let mut argv = vec![arg0.to_string()];
+        argv.extend(split_batch_args(args));
+        let is_label = arg0.starts_with(':');
+        self.frames.push(Frame {
+            script,
+            pos: start,
+            args: argv,
+            all_args: args.trim_start_matches(is_delim).to_string(),
+            locals_base: self.locals.len(),
+            arg0_is_script: !is_label,
+        });
+        let saved_for = std::mem::take(&mut self.for_vars);
+        let flow = self.run_frame();
+        self.for_vars = saved_for;
+        let frame = self.frames.pop().expect("frame");
+        while self.locals.len() > frame.locals_base {
+            self.endlocal();
+        }
+        self.last_code = self.errorlevel;
+        match flow {
+            Flow::Exit(_) | Flow::Abort => flow,
+            _ => Flow::Next,
+        }
+    }
+
+    fn run_frame(&mut self) -> Flow {
+        loop {
+            let Some(read) = self.read_logical() else { return Flow::Next };
+            let (line, text) = match read {
+                Ok(x) => x,
+                Err(e) => {
+                    self.errln_console(&e.to_string());
+                    return Flow::Abort;
+                }
+            };
+            if self.echo && !line.quiet {
+                self.echo_command(&text);
+            }
+            match self.exec(&line.node, &Io::console()) {
+                Flow::Next => {}
+                Flow::Goto(label) => {
+                    let frame = self.frames.last_mut().expect("frame");
+                    match frame.script.find_label(&label, frame.pos) {
+                        Some(i) => frame.pos = i + 1,
+                        None => {
+                            self.errln_console(&format!("The system cannot find the batch label specified - {label}"));
+                            return Flow::Abort;
+                        }
+                    }
+                }
+                Flow::Return => return Flow::Next,
+                f @ (Flow::Exit(_) | Flow::Abort) => return f,
+                Flow::Chain { script, arg0, args } => {
+                    while self.locals.len() > self.frames.last().expect("frame").locals_base {
+                        self.endlocal();
+                    }
+                    let frame = self.frames.last_mut().expect("frame");
+                    let mut argv = vec![arg0];
+                    argv.extend(split_batch_args(&args));
+                    frame.script = script;
+                    frame.pos = 0;
+                    frame.args = argv;
+                    frame.all_args = args.trim_start_matches(is_delim).to_string();
+                    frame.arg0_is_script = true;
+                }
+            }
+        }
+    }
+
+    /// Reads the next logical line of the current frame: percent-expands each physical line,
+    /// joins caret continuations and keeps appending lines while a block is open.
+    fn read_logical(&mut self) -> Option<Result<(Line, String), ParseError>> {
+        let mut buf = String::new();
+        loop {
+            let frame = self.frames.last()?;
+            if frame.pos >= frame.script.lines.len() {
+                return if buf.is_empty() { None } else { Some(Ok((Line { node: Node::Empty, quiet: true }, buf))) };
+            }
+            let script = frame.script.clone();
+            let mut pos = frame.pos;
+            let mut text = expand::percent(&script.lines[pos], true, self);
+            pos += 1;
+            while ends_with_continuation(&text) {
+                text.pop();
+                if pos >= script.lines.len() {
+                    break;
+                }
+                text.push_str(&expand::percent(&script.lines[pos], true, self));
+                pos += 1;
+            }
+            self.frames.last_mut().expect("frame").pos = pos;
+            buf.push_str(&text);
+            match parse::parse_line(&buf) {
+                Ok(line) => return Some(Ok((line, buf))),
+                Err(ParseError::Incomplete) => buf.push('\n'),
+                Err(e) => return Some(Err(e)),
+            }
+        }
+    }
+
+    fn echo_command(&mut self, text: &str) {
+        let nl = self.host.newline();
+        let shown = text.trim().replace('\n', nl);
+        let line = format!("{nl}{}{shown}{nl}", self.render_prompt());
+        self.host.console_write(false, line.as_bytes());
+    }
+
+    /// Expands the PROMPT codes (`$P$G` and friends).
+    pub fn render_prompt(&self) -> String {
+        let spec = self.env.get("PROMPT").unwrap_or("$P$G").to_string();
+        let mut out = String::new();
+        let mut chars = spec.chars();
+        while let Some(c) = chars.next() {
+            if c != '$' {
+                out.push(c);
+                continue;
+            }
+            match chars.next().map(|c| c.to_ascii_uppercase()) {
+                Some('P') => out.push_str(&self.cwd),
+                Some('G') => out.push('>'),
+                Some('L') => out.push('<'),
+                Some('B') => out.push('|'),
+                Some('Q') => out.push('='),
+                Some('S') => out.push(' '),
+                Some('_') => out.push_str(self.host.newline()),
+                Some('$') => out.push('$'),
+                Some('N') => out.push(winpath::drive_of(&self.cwd).unwrap_or('C')),
+                Some('D') => out.push_str(&self.date_string()),
+                Some('T') => out.push_str(&self.time_string()),
+                Some('V') => out.push_str(&self.version_string()),
+                Some('E') => out.push('\u{1b}'),
+                Some('H') => out.push('\u{8}'),
+                Some('A') => out.push('&'),
+                Some('C') => out.push('('),
+                Some('F') => out.push(')'),
+                Some('+') => out.push_str(&"+".repeat(self.dir_stack.len())),
+                _ => {}
+            }
+        }
+        out
+    }
+
+    // ------------------------------------------------------------------ SETLOCAL
+
+    pub(crate) fn setlocal(&mut self) -> bool {
+        let Some(frame) = self.frames.last() else { return false };
+        if self.locals.len() - frame.locals_base >= 32 {
+            return false;
+        }
+        self.locals.push(LocalState {
+            env: self.env.clone(),
+            delayed: self.delayed,
+            extensions: self.extensions,
+            cwd: self.cwd.clone(),
+            drive_cwds: self.drive_cwds.clone(),
+        });
+        true
+    }
+
+    pub(crate) fn endlocal(&mut self) {
+        let base = self.frames.last().map(|f| f.locals_base).unwrap_or(0);
+        if self.locals.len() <= base {
+            return;
+        }
+        let s = self.locals.pop().expect("local");
+        self.env = s.env;
+        self.delayed = s.delayed;
+        self.extensions = s.extensions;
+        self.cwd = s.cwd;
+        self.drive_cwds = s.drive_cwds;
+    }
+
+    pub(crate) fn shift(&mut self, from: usize) {
+        if let Some(frame) = self.frames.last_mut() {
+            if from < frame.args.len() {
+                frame.args.remove(from);
+            }
+            if from == 0 {
+                frame.arg0_is_script = false;
+            }
+        }
+    }
+
+    pub(crate) fn current_script(&self) -> Option<(Rc<Script>, usize)> {
+        self.frames.last().map(|f| (f.script.clone(), f.pos))
+    }
+
+    // ------------------------------------------------------------------ execution
+
+    pub(crate) fn late_expand(&self, text: &str) -> String {
+        let t = expand::for_vars(text, &self.for_vars, self);
+        if self.delayed { expand::delayed(&t, self) } else { t }
+    }
+
+    /// Executes a node.
+    pub fn exec(&mut self, node: &Node, io: &Io) -> Flow {
+        match node {
+            Node::Empty => Flow::Next,
+            Node::Simple(s) => self.exec_simple(s, io),
+            Node::Block { body, redirs } => {
+                let Some(io) = self.apply_redirs(redirs, io) else { return Flow::Next };
+                for n in body {
+                    let f = self.exec(n, &io);
+                    if !matches!(f, Flow::Next) {
+                        return f;
+                    }
+                }
+                Flow::Next
+            }
+            Node::If(i) => self.exec_if(i, io),
+            Node::For(f) => self.exec_for(f, io),
+            Node::Pipe(a, b) => self.exec_pipe(a, b, io),
+            Node::And(a, b) => match self.exec(a, io) {
+                Flow::Next if self.last_code == 0 => self.exec(b, io),
+                f => f,
+            },
+            Node::Or(a, b) => match self.exec(a, io) {
+                Flow::Next if self.last_code != 0 => self.exec(b, io),
+                f => f,
+            },
+            Node::Seq(a, b) => match self.exec(a, io) {
+                Flow::Next => self.exec(b, io),
+                f => f,
+            },
+        }
+    }
+
+    fn exec_simple(&mut self, s: &Simple, io: &Io) -> Flow {
+        let text = self.late_expand(&s.text);
+        let Some(io) = self.apply_redirs(&s.redirs, io) else { return Flow::Next };
+        let ext = self.extensions;
+        let (name, rest) = parse::split_command(&text, |n| crate::builtins::is_builtin(n, ext));
+        if name.is_empty() {
+            self.last_code = 0;
+            return Flow::Next;
+        }
+        self.run_command(name, rest, &io, false)
+    }
+
+    /// Runs a command by name: a built-in, a batch file, an applet or a program.
+    pub(crate) fn run_command(&mut self, name: &str, rest: &str, io: &Io, via_call: bool) -> Flow {
+        if let Some(flow) = self.builtin(&name.to_uppercase(), rest, io) {
+            return flow;
+        }
+        self.external(name, rest, io, via_call)
+    }
+
+    fn exec_pipe(&mut self, a: &Node, b: &Node, io: &Io) -> Flow {
+        // Each side of a pipe runs in a child cmd: whatever it changes in the environment or the
+        // current directory is gone afterwards.
+        let buffer = Rc::new(RefCell::new(Vec::new()));
+        let left = Io { stdout: Sink::Buffer(buffer.clone()), ..io.clone() };
+        let saved = self.snapshot();
+        let flow = self.exec(a, &left);
+        self.restore(saved);
+        if let Flow::Exit(_) | Flow::Abort = flow {
+            self.last_code = self.errorlevel;
+        }
+        let data = std::mem::take(&mut *buffer.borrow_mut());
+        let right = Io { stdin: Source::Bytes(Rc::new(RefCell::new(Cursor::new(data)))), ..io.clone() };
+        let saved = self.snapshot();
+        self.exec(b, &right);
+        self.restore(saved);
+        Flow::Next
+    }
+
+    fn snapshot(&self) -> LocalState {
+        LocalState {
+            env: self.env.clone(),
+            delayed: self.delayed,
+            extensions: self.extensions,
+            cwd: self.cwd.clone(),
+            drive_cwds: self.drive_cwds.clone(),
+        }
+    }
+
+    fn restore(&mut self, s: LocalState) {
+        self.env = s.env;
+        self.delayed = s.delayed;
+        self.extensions = s.extensions;
+        self.cwd = s.cwd;
+        self.drive_cwds = s.drive_cwds;
+    }
+
+    /// Applies redirections; `None` (after reporting) when a target cannot be opened.
+    fn apply_redirs(&mut self, redirs: &[Redir], io: &Io) -> Option<Io> {
+        let mut io = io.clone();
+        for r in redirs {
+            match &r.kind {
+                RedirKind::Out { target, append } => {
+                    let t = strip_quotes(&self.late_expand(target)).to_string();
+                    let sink = match t.to_uppercase().as_str() {
+                        "NUL" => Sink::Null,
+                        "CON" => Sink::Console,
+                        _ => {
+                            let path = self.abs(&t);
+                            match self.host.create_file(&path, *append) {
+                                Ok(f) => Sink::File(Rc::new(RefCell::new(f))),
+                                Err(_) => {
+                                    let msg = if self.host.metadata(&path).is_some_and(|m| m.is_dir) {
+                                        "Access is denied."
+                                    } else {
+                                        "The system cannot find the path specified."
+                                    };
+                                    self.errln(&io, msg);
+                                    self.last_code = 1;
+                                    self.errorlevel = 1;
+                                    return None;
+                                }
+                            }
+                        }
+                    };
+                    match r.fd {
+                        1 => io.stdout = sink,
+                        2 => io.stderr = sink,
+                        _ => {}
+                    }
+                }
+                RedirKind::In(target) => {
+                    let t = strip_quotes(&self.late_expand(target)).to_string();
+                    if t.eq_ignore_ascii_case("NUL") {
+                        io.stdin = Source::Null;
+                    } else {
+                        let path = self.abs(&t);
+                        if self.host.metadata(&path).is_none_or(|m| m.is_dir) {
+                            self.errln(&io, "The system cannot find the file specified.");
+                            self.last_code = 1;
+                            self.errorlevel = 1;
+                            return None;
+                        }
+                        io.stdin = Source::File(path);
+                    }
+                }
+                RedirKind::Dup(from) => {
+                    let sink = match from {
+                        1 => io.stdout.clone(),
+                        2 => io.stderr.clone(),
+                        _ => continue,
+                    };
+                    match r.fd {
+                        1 => io.stdout = sink,
+                        2 => io.stderr = sink,
+                        _ => {}
+                    }
+                }
+            }
+        }
+        Some(io)
+    }
+
+    fn exec_if(&mut self, node: &IfNode, io: &Io) -> Flow {
+        let truth = match &node.cond {
+            Cond::Exist(p) => {
+                let p = strip_quotes(&self.late_expand(p)).to_string();
+                self.exists(&p)
+            }
+            Cond::Defined(v) => {
+                let v = self.late_expand(v);
+                self.lookup(&v).is_some()
+            }
+            Cond::ErrorLevel(n) => match parse_int(&self.late_expand(n)) {
+                Some(n) => self.errorlevel as i64 >= n,
+                None => {
+                    self.errln(io, "The syntax of the command is incorrect.");
+                    return Flow::Abort;
+                }
+            },
+            Cond::CmdExtVersion(n) => parse_int(&self.late_expand(n)).is_some_and(|n| self.extensions && n <= 2),
+            Cond::Compare { lhs, op, rhs } => {
+                let l = self.late_expand(lhs);
+                let r = self.late_expand(rhs);
+                compare(&l, *op, &r, node.ignore_case)
+            }
+        };
+        if truth != node.negate {
+            self.exec(&node.then, io)
+        } else if let Some(other) = &node.otherwise {
+            self.exec(other, io)
+        } else {
+            Flow::Next
+        }
+    }
+
+    /// `IF EXIST`: wildcards match any entry, and `dir\NUL` means "the directory exists".
+    pub(crate) fn exists(&self, p: &str) -> bool {
+        if p.is_empty() {
+            return false;
+        }
+        let full = self.abs(p);
+        let name = winpath::file_name(&full);
+        if name.eq_ignore_ascii_case("nul") {
+            return self.host.metadata(&winpath::parent(&full)).is_some_and(|m| m.is_dir);
+        }
+        if winpath::has_wildcard(name) {
+            return self
+                .host
+                .read_dir(&winpath::parent(&full))
+                .map(|entries| entries.iter().any(|e| winpath::wildcard_match(name, &e.name)))
+                .unwrap_or(false);
+        }
+        self.host.metadata(&full).is_some()
+    }
+
+    fn exec_for(&mut self, node: &ForNode, io: &Io) -> Flow {
+        let set = self.late_expand(&node.set);
+        let values: Vec<Vec<String>> = match node.kind {
+            ForKind::Files | ForKind::Dirs => self.for_files(&set, node.kind == ForKind::Dirs),
+            ForKind::Recursive => {
+                let root = strip_quotes(&self.late_expand(&node.options)).to_string();
+                self.for_recursive(&root, &set)
+            }
+            ForKind::Numeric => return self.for_numeric(node, &set, io),
+            ForKind::Lines => {
+                let options = self.late_expand(&node.options);
+                match self.for_lines(&options, &set, io) {
+                    Some(v) => v,
+                    None => return Flow::Next,
+                }
+            }
+        };
+        for row in values {
+            let pushed = row.len();
+            for (k, v) in row.into_iter().enumerate() {
+                self.for_vars.push((offset_var(node.var, k), v));
+            }
+            let f = self.exec(&node.body, io);
+            self.for_vars.truncate(self.for_vars.len() - pushed);
+            if !matches!(f, Flow::Next) {
+                return f;
+            }
+        }
+        Flow::Next
+    }
+
+    fn for_numeric(&mut self, node: &ForNode, set: &str, io: &Io) -> Flow {
+        let nums: Vec<i64> =
+            set.split(|c: char| is_delim(c)).filter(|s| !s.is_empty()).map(|s| parse_int(s).unwrap_or(0)).collect();
+        let (start, step, end) =
+            (nums.first().copied().unwrap_or(0), nums.get(1).copied().unwrap_or(0), nums.get(2).copied().unwrap_or(0));
+        let mut i = start;
+        while (step >= 0 && i <= end) || (step < 0 && i >= end) {
+            self.for_vars.push((node.var, i.to_string()));
+            let f = self.exec(&node.body, io);
+            self.for_vars.pop();
+            if !matches!(f, Flow::Next) {
+                return f;
+            }
+            i += step;
+        }
+        Flow::Next
+    }
+
+    fn for_files(&mut self, set: &str, dirs: bool) -> Vec<Vec<String>> {
+        let mut out = Vec::new();
+        for token in split_batch_args(set) {
+            let bare = strip_quotes(&token).to_string();
+            let name = winpath::file_name(&bare).to_string();
+            if winpath::has_wildcard(&name) {
+                let prefix = &bare[..bare.len() - name.len()];
+                for entry in self.matching(&self.abs(if prefix.is_empty() { "." } else { prefix }), &name, Some(dirs)) {
+                    out.push(vec![format!("{prefix}{entry}")]);
+                }
+            } else {
+                out.push(vec![token]);
+            }
+        }
+        out
+    }
+
+    fn for_recursive(&mut self, root: &str, set: &str) -> Vec<Vec<String>> {
+        let root = if root.is_empty() { self.cwd.clone() } else { self.abs(root) };
+        let mut dirs = vec![root];
+        let mut i = 0;
+        while i < dirs.len() {
+            let subs: Vec<String> =
+                self.matching(&dirs[i], "*", Some(true)).into_iter().map(|d| winpath::join(&dirs[i], &d)).collect();
+            dirs.splice(i + 1..i + 1, subs);
+            i += 1;
+        }
+        let mut out = Vec::new();
+        for dir in &dirs {
+            for token in split_batch_args(set) {
+                let bare = strip_quotes(&token);
+                if winpath::has_wildcard(&bare) {
+                    for f in self.matching(dir, &bare, Some(false)) {
+                        out.push(vec![winpath::join(dir, &f)]);
+                    }
+                } else {
+                    out.push(vec![winpath::join(dir, &bare)]);
+                }
+            }
+        }
+        out
+    }
+
+    /// Names in `dir` matching `pattern`, sorted case-insensitively; `dirs` picks directories
+    /// (`Some(true)`), files (`Some(false)`) or both. Hidden entries are skipped.
+    pub(crate) fn matching(&self, dir: &str, pattern: &str, dirs: Option<bool>) -> Vec<String> {
+        let mut names: Vec<String> = self
+            .host
+            .read_dir(dir)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|e| dirs.is_none_or(|d| e.info.is_dir == d) && !e.info.hidden)
+            .filter(|e| winpath::wildcard_match(pattern, &e.name))
+            .map(|e| e.name)
+            .collect();
+        names.sort_by_key(|n| n.to_lowercase());
+        names
+    }
+
+    fn for_lines(&mut self, options: &str, set: &str, io: &Io) -> Option<Vec<Vec<String>>> {
+        let opts = ForFOptions::parse(options)?;
+        let set = set.trim();
+        let (string_q, command_q) = if opts.usebackq { ('\'', '`') } else { ('"', '\'') };
+        let mut text = String::new();
+        if set.starts_with(string_q) && set.len() >= 2 && set.ends_with(string_q) {
+            text = set[1..set.len() - 1].to_string();
+        } else if set.starts_with(command_q) && set.len() >= 2 && set.ends_with(command_q) {
+            text = self.capture(&set[1..set.len() - 1], io);
+        } else {
+            for file in split_batch_args(set) {
+                let path = self.abs(&strip_quotes(&file));
+                match self.host.read_file(&path) {
+                    Ok(bytes) => text.push_str(&decode(&bytes)),
+                    Err(_) => {
+                        self.errln(io, &format!("The system cannot find the file {}.", strip_quotes(&file)));
+                        self.errorlevel = 1;
+                        return None;
+                    }
+                }
+                if !text.ends_with('\n') {
+                    text.push('\n');
+                }
+            }
+        }
+        let mut rows = Vec::new();
+        for line in text.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l)).skip(opts.skip) {
+            if line.is_empty() || opts.eol.is_some_and(|e| line.starts_with(e)) {
+                continue;
+            }
+            if let Some(row) = opts.tokenize(line) {
+                rows.push(row);
+            }
+        }
+        Some(rows)
+    }
+
+    /// Runs a command line as `cmd /c` would and returns what it wrote to stdout.
+    pub(crate) fn capture(&mut self, command: &str, io: &Io) -> String {
+        let buffer = Rc::new(RefCell::new(Vec::new()));
+        let child = Io { stdout: Sink::Buffer(buffer.clone()), ..io.clone() };
+        let saved = self.snapshot();
+        let saved_for = std::mem::take(&mut self.for_vars);
+        let expanded = expand::percent(command, false, self);
+        match parse::parse_line(&expanded) {
+            Ok(line) => {
+                self.exec(&line.node, &child);
+            }
+            Err(e) => self.errln(io, &e.to_string()),
+        }
+        self.for_vars = saved_for;
+        self.restore(saved);
+        let data = buffer.borrow();
+        decode(&data)
+    }
+
+    // ------------------------------------------------------------------ external programs
+
+    fn external(&mut self, name: &str, rest: &str, io: &Io, via_call: bool) -> Flow {
+        let bare = strip_quotes(name).to_string();
+        if bare.len() == 2 && bare.ends_with(':') && bare.as_bytes()[0].is_ascii_alphabetic() && rest.trim().is_empty()
+        {
+            return self.change_drive(bare.as_bytes()[0] as char, io);
+        }
+        let found = self.resolve(&bare);
+        let windows_ext = |p: &str| {
+            let ext = winpath::split_ext(winpath::file_name(p)).1.to_ascii_lowercase();
+            [".exe", ".com", ".bat", ".cmd"].contains(&ext.as_str())
+        };
+        let applet = crate::applets::lookup(&bare);
+        if let Some(applet) = applet {
+            if !found.as_deref().is_some_and(windows_ext) {
+                return applet(self, rest, io);
+            }
+        }
+        let Some(path) = found else {
+            self.errln(io, &format!("'{bare}' is not recognized as an internal or external command,"));
+            self.errln(io, "operable program or batch file.");
+            self.errorlevel = 9009;
+            self.last_code = 9009;
+            return Flow::Next;
+        };
+        let ext = winpath::split_ext(winpath::file_name(&path)).1.to_ascii_lowercase();
+        if ext == ".bat" || ext == ".cmd" {
+            let Some(script) = self.load_script(&path) else {
+                self.errln(io, "The system cannot find the file specified.");
+                return Flow::Next;
+            };
+            if via_call || !self.in_batch() {
+                return self.call_batch(script, 0, name, rest);
+            }
+            return Flow::Chain { script, arg0: name.to_string(), args: rest.to_string() };
+        }
+        self.spawn(&path, rest, io, true)
+    }
+
+    pub(crate) fn spawn(&mut self, path: &str, rest: &str, io: &Io, wait: bool) -> Flow {
+        let request = SpawnRequest {
+            program: path.to_string(),
+            args: split_program_args(rest),
+            raw_args: rest.to_string(),
+            cwd: self.cwd.clone(),
+            env: self.env.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+            stdin: io.stdin.clone(),
+            stdout: io.stdout.clone(),
+            stderr: io.stderr.clone(),
+            wait,
+        };
+        match self.host.spawn(request) {
+            Ok(code) => {
+                self.errorlevel = code;
+                self.last_code = code;
+            }
+            Err(e) => {
+                self.errln(io, &format!("{}: {e}", winpath::file_name(path)));
+                self.errorlevel = 9009;
+                self.last_code = 9009;
+            }
+        }
+        Flow::Next
+    }
+
+    /// Finds a program: the current directory, then each PATH entry; PATHEXT extensions first,
+    /// then a native executable without extension, then `name` for a `name.exe` that is missing.
+    pub(crate) fn resolve(&self, name: &str) -> Option<String> {
+        let pathext: Vec<String> = self
+            .env
+            .get("PATHEXT")
+            .unwrap_or(".COM;.EXE;.BAT;.CMD")
+            .split(';')
+            .filter(|e| !e.is_empty())
+            .map(str::to_string)
+            .collect();
+        let try_base = |base: &str| -> Option<String> {
+            let ext = winpath::split_ext(winpath::file_name(base)).1;
+            let is_file = |p: &str| self.host.metadata(p).filter(|m| !m.is_dir);
+            if !ext.is_empty() && is_file(base).is_some() {
+                return Some(base.to_string());
+            }
+            for e in &pathext {
+                let candidate = format!("{base}{e}");
+                if is_file(&candidate).is_some() {
+                    return self.host.canonicalize(&candidate).or(Some(candidate));
+                }
+            }
+            if ext.is_empty() && is_file(base).is_some_and(|m| m.executable) {
+                return Some(base.to_string());
+            }
+            let lower = ext.to_ascii_lowercase();
+            if lower == ".exe" || lower == ".com" {
+                let stem = &base[..base.len() - ext.len()];
+                if is_file(stem).is_some_and(|m| m.executable) {
+                    return Some(stem.to_string());
+                }
+            }
+            None
+        };
+        if name.contains(['\\', '/', ':']) {
+            return try_base(&self.abs(name));
+        }
+        if let Some(found) = try_base(&winpath::join(&self.cwd, name)) {
+            return Some(found);
+        }
+        let path = self.env.get("PATH").unwrap_or("").to_string();
+        path.split(';')
+            .map(|d| strip_quotes(d.trim()))
+            .filter(|d| !d.is_empty())
+            .find_map(|d| try_base(&winpath::join(&d, name)))
+    }
+
+    fn change_drive(&mut self, drive: char, io: &Io) -> Flow {
+        let drive = drive.to_ascii_uppercase();
+        let target = self.cwd_of(drive);
+        if self.host.metadata(&target).is_some_and(|m| m.is_dir) {
+            self.set_cwd(&target);
+            self.last_code = 0;
+        } else {
+            self.errln(io, "The system cannot find the drive specified.");
+            self.last_code = 1;
+            self.errorlevel = 1;
+        }
+        Flow::Next
+    }
+
+    // ------------------------------------------------------------------ paths and variables
+
+    pub(crate) fn cwd_of(&self, drive: char) -> String {
+        if Some(drive) == winpath::drive_of(&self.cwd) {
+            self.cwd.clone()
+        } else {
+            self.drive_cwds.get(&drive).cloned().unwrap_or_else(|| format!("{drive}:\\"))
+        }
+    }
+
+    /// Makes `target` the current directory; the old drive remembers where it was.
+    pub(crate) fn set_cwd(&mut self, target: &str) {
+        if let Some(old) = winpath::drive_of(&self.cwd) {
+            self.drive_cwds.insert(old, self.cwd.clone());
+        }
+        self.cwd = target.to_string();
+    }
+
+    /// Resolves a path against the current directories.
+    pub fn abs(&self, path: &str) -> String {
+        winpath::absolutize(&self.cwd, |d| self.cwd_of(d), path)
+    }
+
+    /// A variable, environment first, then the dynamic ones (`%CD%`, `%RANDOM%`, …).
+    pub fn lookup(&self, name: &str) -> Option<String> {
+        if let Some(v) = self.env.get(name) {
+            return Some(v.to_string());
+        }
+        Some(match name.to_uppercase().as_str() {
+            "CD" => self.cwd.clone(),
+            "__CD__" => winpath::join(&self.cwd, ""),
+            "ERRORLEVEL" => self.errorlevel.to_string(),
+            "RANDOM" => {
+                let mut x = self.rng.get();
+                x ^= x << 13;
+                x ^= x >> 17;
+                x ^= x << 5;
+                self.rng.set(x);
+                (x % 32768).to_string()
+            }
+            "DATE" => self.date_string(),
+            "TIME" => self.time_string(),
+            "CMDEXTVERSION" if self.extensions => "2".into(),
+            "CMDCMDLINE" => self.command_line.clone(),
+            "HIGHESTNUMANODENUMBER" => "0".into(),
+            _ => return None,
+        })
+    }
+
+    pub(crate) fn date_string(&self) -> String {
+        let t = self.host.now();
+        const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+        format!("{} {:02}/{:02}/{:04}", DAYS[(t.weekday % 7) as usize], t.month, t.day, t.year)
+    }
+
+    pub(crate) fn time_string(&self) -> String {
+        let t = self.host.now();
+        format!("{:2}:{:02}:{:02}.{:02}", t.hour, t.minute, t.second, t.centisecond)
+    }
+
+    /// What `VER` and `$V` show: the version shape scripts parse (cmd.exe of Windows 10, MS-DOS 6.22),
+    /// then this implementation's own version.
+    pub(crate) fn version_string(&self) -> String {
+        let own = env!("CARGO_PKG_VERSION");
+        match self.dialect {
+            Dialect::Cmd => format!("Cmd [Version 10.0.19045] v{own}"),
+            Dialect::Command => format!("COMMAND [Version 6.22] v{own}"),
+        }
+    }
+
+    // ------------------------------------------------------------------ output
+
+    pub(crate) fn write(&mut self, sink: &Sink, data: &[u8]) {
+        match sink {
+            Sink::Console => self.host.console_write(false, data),
+            Sink::ConsoleErr => self.host.console_write(true, data),
+            Sink::Null => {}
+            Sink::File(f) => {
+                let _ = f.borrow_mut().write_all(data);
+            }
+            Sink::Buffer(b) => b.borrow_mut().extend_from_slice(data),
+        }
+    }
+
+    pub(crate) fn out(&mut self, io: &Io, text: &str) {
+        self.write(&io.stdout, text.as_bytes());
+    }
+
+    pub(crate) fn outln(&mut self, io: &Io, text: &str) {
+        let nl = self.host.newline();
+        self.write(&io.stdout, format!("{text}{nl}").as_bytes());
+    }
+
+    pub(crate) fn errln(&mut self, io: &Io, text: &str) {
+        let nl = self.host.newline();
+        self.write(&io.stderr, format!("{text}{nl}").as_bytes());
+    }
+
+    fn errln_console(&mut self, text: &str) {
+        let nl = self.host.newline();
+        self.host.console_write(true, format!("{text}{nl}").as_bytes());
+    }
+
+    /// Reads one line from a command's stdin.
+    pub(crate) fn read_line(&mut self, io: &Io) -> Option<String> {
+        match &io.stdin {
+            Source::Console => self.host.console_read_line(),
+            Source::Null => None,
+            Source::File(path) => {
+                let data = self.host.read_file(path).ok()?;
+                let text = decode(&data);
+                text.lines().next().map(str::to_string)
+            }
+            Source::Bytes(cursor) => {
+                let mut line = String::new();
+                let n = cursor.borrow_mut().read_line(&mut line).ok()?;
+                if n == 0 {
+                    return None;
+                }
+                Some(line.trim_end_matches(['\r', '\n']).to_string())
+            }
+        }
+    }
+
+    /// Reads all of a command's stdin.
+    pub(crate) fn read_all(&mut self, io: &Io) -> String {
+        match &io.stdin {
+            Source::File(path) => self.host.read_file(path).map(|d| decode(&d)).unwrap_or_default(),
+            Source::Bytes(cursor) => {
+                let mut c = cursor.borrow_mut();
+                let pos = c.position() as usize;
+                let text = decode(&c.get_ref()[pos.min(c.get_ref().len())..]);
+                let end = c.get_ref().len() as u64;
+                c.set_position(end);
+                text
+            }
+            Source::Null => String::new(),
+            Source::Console => {
+                let mut text = String::new();
+                while let Some(line) = self.host.console_read_line() {
+                    text.push_str(&line);
+                    text.push('\n');
+                }
+                text
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ path modifiers
+
+    fn path_modifiers(&self, mods: &str, value: &str) -> String {
+        let mut v = strip_quotes(value).to_string();
+        if mods.is_empty() {
+            return v;
+        }
+        let mut letters = mods.to_string();
+        if let Some(start) = mods.find('$') {
+            let end = mods[start..].find(':').map(|k| start + k).unwrap_or(mods.len());
+            let var = &mods[start + 1..end];
+            letters = format!("{}{}", &mods[..start], &mods[(end + 1).min(mods.len())..]);
+            let dirs = self.lookup(var).unwrap_or_default();
+            match dirs
+                .split(';')
+                .filter(|d| !d.is_empty())
+                .map(|d| self.abs(&winpath::join(d, &v)))
+                .find(|p| self.host.metadata(p).is_some())
+            {
+                Some(found) => v = found,
+                None => return String::new(),
+            }
+            if letters.is_empty() {
+                return v;
+            }
+        }
+        if v.is_empty() {
+            return v;
+        }
+        let full = self.abs(&v);
+        let meta = self.host.metadata(&full);
+        let mut parts: Vec<String> = Vec::new();
+        if letters.contains('a') {
+            if let Some(m) = &meta {
+                let attr = format!(
+                    "{}{}{}{}-----",
+                    if m.is_dir { 'd' } else { '-' },
+                    if m.readonly { 'r' } else { '-' },
+                    if m.is_dir { '-' } else { 'a' },
+                    if m.hidden { 'h' } else { '-' }
+                );
+                parts.push(attr);
+            }
+        }
+        if letters.contains('t') {
+            if let Some(t) = meta.as_ref().and_then(|m| m.modified) {
+                let (h12, ampm) = match t.hour {
+                    0 => (12, "AM"),
+                    1..=11 => (t.hour, "AM"),
+                    12 => (12, "PM"),
+                    h => (h - 12, "PM"),
+                };
+                parts.push(format!("{:02}/{:02}/{:04} {:02}:{:02} {ampm}", t.month, t.day, t.year, h12, t.minute));
+            }
+        }
+        if letters.contains('z') {
+            if let Some(m) = meta.as_ref().filter(|m| !m.is_dir) {
+                parts.push(m.size.to_string());
+            }
+        }
+        let f = letters.contains('f');
+        let (d, p, n, x) = (
+            f || letters.contains('d'),
+            f || letters.contains('p'),
+            f || letters.contains('n'),
+            f || letters.contains('x'),
+        );
+        let any_path = d || p || n || x;
+        if any_path {
+            let (drive, rest) = winpath::split_drive(&full);
+            let name = winpath::file_name(&full);
+            let (stem, ext) = winpath::split_ext(name);
+            let mut s = String::new();
+            if d {
+                s.push_str(&format!("{}:", drive.unwrap_or('C')));
+            }
+            if p {
+                let dir = &rest[..rest.len() - name.len()];
+                s.push_str(dir);
+            }
+            if n {
+                s.push_str(stem);
+            }
+            if x {
+                s.push_str(ext);
+            }
+            parts.push(s);
+        } else if !letters.chars().any(|c| "atz".contains(c)) {
+            parts.push(v.clone());
+        }
+        parts.join(" ")
+    }
+}
+
+impl<H: Host> Expander for Interpreter<H> {
+    fn var(&self, name: &str) -> Option<String> {
+        self.lookup(name)
+    }
+
+    fn arg(&self, n: usize) -> Option<String> {
+        self.frames.last().map(|f| f.args.get(n).cloned().unwrap_or_default())
+    }
+
+    fn all_args(&self) -> String {
+        self.frames.last().map(|f| f.all_args.clone()).unwrap_or_default()
+    }
+
+    fn modify_arg(&self, n: usize, mods: &str) -> String {
+        let Some(frame) = self.frames.last() else { return String::new() };
+        if n == 0 && frame.arg0_is_script && !mods.is_empty() && !mods.contains('$') {
+            return self.path_modifiers(mods, &frame.script.path);
+        }
+        let value = frame.args.get(n).cloned().unwrap_or_default();
+        self.path_modifiers(mods, &value)
+    }
+
+    fn modify(&self, mods: &str, value: &str) -> String {
+        self.path_modifiers(mods, value)
+    }
+
+    fn extensions(&self) -> bool {
+        self.extensions
+    }
+}
+
+/// `/F` options: `eol= skip= delims= tokens= usebackq`.
+struct ForFOptions {
+    eol: Option<char>,
+    skip: usize,
+    delims: Vec<char>,
+    tokens: Vec<usize>,
+    star: bool,
+    usebackq: bool,
+}
+
+impl ForFOptions {
+    fn parse(text: &str) -> Option<Self> {
+        let mut o =
+            Self { eol: Some(';'), skip: 0, delims: vec![' ', '\t'], tokens: vec![1], star: false, usebackq: false };
+        const KEYS: [&str; 5] = ["eol=", "skip=", "delims=", "tokens=", "usebackq"];
+        let lower = text.to_lowercase();
+        let mut i = 0;
+        while i < text.len() {
+            if text[i..].starts_with(' ') {
+                i += 1;
+                continue;
+            }
+            let rest = &lower[i..];
+            let key = KEYS.iter().find(|k| rest.starts_with(*k))?;
+            i += key.len();
+            match *key {
+                "usebackq" => o.usebackq = true,
+                "eol=" => {
+                    o.eol = text[i..].chars().next();
+                    i += o.eol.map(char::len_utf8).unwrap_or(0);
+                }
+                "delims=" => {
+                    // The value runs to the next option, so `delims= ` as the last option means space.
+                    let end = KEYS
+                        .iter()
+                        .filter_map(|k| lower[i..].find(&format!(" {k}")))
+                        .min()
+                        .map(|k| i + k)
+                        .unwrap_or(text.len());
+                    o.delims = text[i..end].chars().collect();
+                    i = end;
+                }
+                _ => {
+                    let end = text[i..].find(' ').map(|k| i + k).unwrap_or(text.len());
+                    let value = &text[i..end];
+                    if *key == "skip=" {
+                        o.skip = value.parse().ok()?;
+                    } else {
+                        o.tokens.clear();
+                        let value = match value.strip_suffix('*') {
+                            Some(v) => {
+                                o.star = true;
+                                v
+                            }
+                            None => value,
+                        };
+                        for part in value.split(',').filter(|p| !p.is_empty()) {
+                            match part.split_once('-') {
+                                Some((a, b)) => o.tokens.extend(a.parse::<usize>().ok()?..=b.parse::<usize>().ok()?),
+                                None => o.tokens.push(part.parse().ok()?),
+                            }
+                        }
+                        o.tokens.sort_unstable();
+                        o.tokens.dedup();
+                    }
+                    i = end;
+                }
+            }
+        }
+        Some(o)
+    }
+
+    /// The values of one line: the requested tokens, then (with `*`) the rest of the line.
+    fn tokenize(&self, line: &str) -> Option<Vec<String>> {
+        let is_delim = |c: char| self.delims.contains(&c);
+        let mut fields: Vec<(usize, usize)> = Vec::new();
+        let mut start = None;
+        for (i, c) in line.char_indices() {
+            match (is_delim(c), start) {
+                (true, Some(s)) => {
+                    fields.push((s, i));
+                    start = None;
+                }
+                (false, None) => start = Some(i),
+                _ => {}
+            }
+        }
+        if let Some(s) = start {
+            fields.push((s, line.len()));
+        }
+        if fields.is_empty() {
+            return None;
+        }
+        let mut row: Vec<String> = self
+            .tokens
+            .iter()
+            .map(|&t| fields.get(t - 1).map(|&(a, b)| line[a..b].to_string()).unwrap_or_default())
+            .collect();
+        if self.star {
+            let after = self.tokens.last().copied().unwrap_or(0);
+            row.push(fields.get(after).map(|&(a, _)| line[a..].to_string()).unwrap_or_default());
+        }
+        if row.iter().all(String::is_empty) {
+            return None;
+        }
+        Some(row)
+    }
+}
+
+/// The FOR variable `k` letters after `var`, for the extra tokens of `/F`.
+fn offset_var(var: char, k: usize) -> char {
+    char::from_u32(var as u32 + k as u32).unwrap_or(var)
+}
+
+/// True when the line ends with a caret that is neither quoted nor escaped.
+fn ends_with_continuation(text: &str) -> bool {
+    let mut in_quote = false;
+    let mut escaped = false;
+    let mut last_caret = false;
+    for c in text.chars() {
+        last_caret = false;
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match c {
+            '"' => in_quote = !in_quote,
+            '^' if !in_quote => {
+                escaped = true;
+                last_caret = true;
+            }
+            _ => {}
+        }
+    }
+    last_caret
+}
+
+/// Removes every double quote, as cmd does for path arguments.
+pub(crate) fn strip_quotes(s: &str) -> std::borrow::Cow<'_, str> {
+    if s.contains('"') { s.replace('"', "").into() } else { s.into() }
+}
+
+/// An integer as IF and FOR /L read it: optional sign, decimal, `0x` hex or leading-zero octal.
+pub(crate) fn parse_int(s: &str) -> Option<i64> {
+    let s = s.trim();
+    let (neg, digits) = match s.strip_prefix('-') {
+        Some(d) => (true, d),
+        None => (false, s.strip_prefix('+').unwrap_or(s)),
+    };
+    if digits.is_empty() {
+        return None;
+    }
+    let v = crate::arith::parse_number(digits).ok()?;
+    Some(if neg { -v } else { v })
+}
+
+/// IF comparisons: `==` compares strings; the others compare numbers when both sides are numbers.
+fn compare(l: &str, op: CmpOp, r: &str, ignore_case: bool) -> bool {
+    let (l2, r2) = if ignore_case { (l.to_lowercase(), r.to_lowercase()) } else { (l.to_string(), r.to_string()) };
+    if op == CmpOp::Eq {
+        return l2 == r2;
+    }
+    let ord = match (parse_int(l), parse_int(r)) {
+        (Some(a), Some(b)) => a.cmp(&b),
+        _ => l2.cmp(&r2),
+    };
+    use std::cmp::Ordering::*;
+    match op {
+        CmpOp::Eq | CmpOp::Equ => ord == Equal,
+        CmpOp::Neq => ord != Equal,
+        CmpOp::Lss => ord == Less,
+        CmpOp::Leq => ord != Greater,
+        CmpOp::Gtr => ord == Greater,
+        CmpOp::Geq => ord != Less,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn labels_are_found_forward_first_then_from_the_top() {
+        let s = Script::from_text("C:\\t.bat", ":a\r\necho\r\n:B extra\r\n:a\r\n");
+        assert_eq!(s.find_label("a", 1), Some(3));
+        assert_eq!(s.find_label(":b", 0), Some(2));
+        assert_eq!(s.find_label("A", 4), Some(0));
+        assert_eq!(s.find_label("missing", 0), None);
+    }
+
+    #[test]
+    fn a_shebang_line_is_blanked() {
+        let s = Script::from_text("C:\\t.bat", "#!/usr/bin/env cmd\necho hi\n");
+        assert_eq!(s.lines, ["", "echo hi"]);
+    }
+
+    #[test]
+    fn caret_continuation_detection() {
+        assert!(ends_with_continuation("echo a ^"));
+        assert!(!ends_with_continuation("echo a ^^"));
+        assert!(!ends_with_continuation("echo \"a ^"));
+    }
+
+    #[test]
+    fn comparisons() {
+        assert!(compare("5", CmpOp::Lss, "10", false));
+        assert!(!compare("\"5\"", CmpOp::Lss, "\"10\"", false));
+        assert!(compare("0x10", CmpOp::Equ, "16", false));
+        assert!(compare("A", CmpOp::Eq, "a", true));
+        assert!(!compare("A", CmpOp::Eq, "a", false));
+    }
+
+    #[test]
+    fn for_f_options() {
+        let o = ForFOptions::parse("tokens=1,3-4* delims=, eol=#").unwrap();
+        assert_eq!(o.tokens, [1, 3, 4]);
+        assert!(o.star);
+        assert_eq!(o.delims, [',']);
+        assert_eq!(o.eol, Some('#'));
+        assert_eq!(o.tokenize("a,b,c,d,e,f").unwrap(), ["a", "c", "d", "e,f"]);
+        let o = ForFOptions::parse("tokens=* delims=").unwrap();
+        assert_eq!(o.tokenize("  keep  all ").unwrap(), ["  keep  all "]);
+        let o = ForFOptions::parse("delims= ").unwrap();
+        assert_eq!(o.delims, [' ']);
+    }
+}

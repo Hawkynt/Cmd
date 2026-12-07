@@ -1,0 +1,312 @@
+# Specification
+
+This document is authoritative: when the code and this file disagree, the code is wrong unless the
+same change revises the specification. Every rule here has, or will get, a case in the conformance
+corpus (`tests/corpus`). Statuses: ✅ implemented · ⚠️ partial (the gap is named) · ❌ not yet.
+
+## 1. Scope
+
+Two interpreters, one engine:
+
+| Dialect | Started as | Command extensions | Delayed expansion |
+| --- | --- | --- | --- |
+| **cmd** | `cmd` | on (`/E:OFF` turns them off) | off (`/V:ON` or `SETLOCAL ENABLEDELAYEDEXPANSION`) |
+| **COMMAND** | `command`, `command.com` (argv[0]) | off, cannot be enabled | unavailable |
+
+COMMAND.COM is modelled as cmd with extensions off; the differences that matter to batch files —
+no `SETLOCAL`, `CALL :label`, `GOTO :EOF`, `SET /A`, `SET /P`, `IF /I`, comparison operators,
+`FOR` switches, `%~` modifiers, `%VAR:~n,m%` — all hang off that one switch.
+
+## 2. Ubiquitous language
+
+| Term | Meaning |
+| --- | --- |
+| **physical line** | One line of the batch file, without its CR/LF. |
+| **logical line** | What one parse consumes: a physical line, plus the lines a caret continuation or an open block pulls in. |
+| **phase** | One of the six transformation steps of a logical line (§3). |
+| **block** | A parenthesized command list; may span physical lines. |
+| **frame** | One running batch context: script, position, parameters, SETLOCAL base. `CALL` pushes one. |
+| **parameter** | `%0`–`%9`, `%*`; shifted by `SHIFT`. |
+| **FOR variable** | `%%X` in a batch file, `%X` on the command line; one letter, case-sensitive. |
+| **ERRORLEVEL** | The status variable commands set; `IF ERRORLEVEL n` means "≥ n". |
+| **success code** | The status `&&` and `||` look at. For programs it equals their exit code; built-ins report it separately and often leave ERRORLEVEL alone. |
+| **extensions** | The cmd-only behaviour of §1. |
+| **Windows path** | `X:\dir\name.ext`: the only kind of path the interpreter (the domain) speaks. |
+| **host** | The port through which the domain reaches files, programs, the console and the clock. |
+| **drive map** | The host's table from drive letters to host directories. |
+| **applet** | A Windows console tool reimplemented because its name clashes with a different Unix tool (§7). |
+
+## 3. Phases
+
+A logical line goes through these phases, in this order. The order is the reason batch files behave
+the way they do, so it is reproduced exactly.
+
+### Phase 0 — reading ✅
+
+- Line endings are CRLF or LF; a trailing CR is removed. A UTF-8 BOM is skipped.
+- A first line starting with `#!` is blanked (not removed, so line numbers stay), so a batch file
+  may carry a shebang: `#!/usr/bin/env cmd`.
+- ⚠️ Bytes that are not valid UTF-8 are read one byte per character (Latin-1). The OEM code pages
+  (437, 850) are `!` open.
+
+### Phase 1 — percent expansion ✅
+
+Runs on each physical line **before** anything is tokenized, so an expanded `&`, `|` or `>`
+separates commands. In a batch file:
+
+- `%%` → `%`.
+- `%0`–`%9` → the parameter (empty when absent); `%*` → every original parameter after `%0`,
+  unaffected by `SHIFT`, leading delimiters removed.
+- `%~[mods]n` → the parameter with path modifiers (§3.1).
+- `%NAME%` → the variable; undefined → **removed**. A `%` without a closing `%` is removed.
+- `%NAME:~start[,length]%` → substring; negative start counts from the end, negative length
+  drops characters from the end, everything is clamped.
+- `%NAME:old=new%` → case-insensitive replacement of every occurrence; `*old` replaces everything
+  up to and including the first occurrence.
+
+On the command line (`/C`, `/K`, the prompt) an undefined `%NAME%` stays as written, `%%` stays
+`%%` and parameters do not exist.
+
+Given `set v=a&b` · when `echo [%v%]` runs · then `[a` is printed and `b]` runs as a command.
+
+#### 3.1 Path modifiers ✅
+
+`f` full path · `d` drive · `p` directory with trailing `\` · `n` name · `x` extension · `s` short
+name (ignored: hosts have none) · `a` attributes · `t` timestamp · `z` size · `$VAR:` the first
+match on the directories listed in `VAR`. Combinations print `a t z` first, then `d p n x`, separated
+by spaces. `%~0` with `f/d/p/n/x` refers to the running script itself, not to how it was invoked,
+until a `SHIFT` moves `%0`.
+
+### Phase 2 — parsing ✅
+
+The expanded logical line becomes a tree (§4). Carets are removed here (`^x` → literal `x`); quotes
+are kept in the text and protect what they enclose. A caret at the very end of a physical line joins
+the next physical line (itself percent-expanded first).
+
+The context-sensitive rules, all checked by the corpus:
+
+- `(` opens a block only where a command starts; elsewhere it is literal (`echo (hi)`).
+- `)` closes a block only while one is open; elsewhere it is literal. Inside a block an unquoted,
+  unescaped `)` always closes, also in the middle of an `ECHO`.
+- A digit is a handle (`2>`) only at the start of a token: `echo test1>f` writes `test1`.
+- Redirections are removed from the command text but the spaces around them stay:
+  `echo hi >f 2>&1` writes `hi␠␠`.
+- `REM` swallows the rest of the physical line, operators included; inside a block it also
+  swallows a `)` on that line, leaving the block open.
+- A line whose first command character is `:` is a label (not executed, not echoed).
+- The command of `IF` and `FOR` runs to the end of the line: `if 1==2 (echo a) & echo b` runs
+  neither. `ELSE` is recognized only after a parenthesized `IF` command, and the `ELSE` command is
+  equally greedy.
+- `@` before a command hides it from ECHO ON.
+- An open block at the end of the line makes the reader append the next physical line.
+- A syntax error ends all batch processing (every frame), as cmd does.
+
+### Phase 3 — echo ✅ ⚠️
+
+With ECHO ON, a logical line not starting with `@` is printed after a blank line and the rendered
+prompt. ⚠️ cmd re-renders the parsed tree (e.g. doubled spaces around `&`); this prints the
+expanded line as read.
+
+### Phase 4 — FOR variable substitution ✅
+
+Inside a FOR body, `%X` (written `%%X` in a batch file, phase 1 having halved it) and `%~[mods]X`
+are substituted on every execution. In `%~nxf` with variable `f`, the longest modifier run that is
+followed by an active variable wins. Inner loops shadow outer ones. Substituted text is never
+re-parsed: an `&` in a file name stays literal.
+
+### Phase 5 — delayed expansion ✅ ⚠️
+
+With delayed expansion on, text containing `!` is expanded again: `!NAME!` (with the same
+substring and replacement edits as phase 1), undefined → removed, a lone `!` removed, `^x` → `x`.
+Text without `!` is left alone, carets included. ⚠️ cmd applies this per token; this applies it per
+command.
+
+## 4. Phase 2 grammar
+
+The grammar in the notation of Polypiler's `.pgram` files, so that both projects can read the same
+command language. Tokens come from a character-level lexer with two pieces of state, which is where
+cmd stops being context-free: the **block depth** (whether `)` and newline terminate) and the
+**token start** flag (whether a digit is a handle). Quotes and carets are handled by the lexer:
+`WORDCHARS` is any run of characters that are neither operators nor (at depth > 0) `)`, with `"…"`
+spans and `^x` escapes inside it.
+
+```
+@start "Line"
+@tokens """
+AMP '&'                # not followed by '&'
+AND '&&'
+OR '||'
+PIPE '|'               # not followed by '|'
+LPAREN '('             # only where a command starts
+RPAREN ')'             # only while depth > 0
+NL '\n'                # only while depth > 0; otherwise the logical line ends
+AT '@'
+REDIR                  # [0-9]?('>'|'>>'|'<') at token start, or a lone '>' '>>' '<'
+DUP                    # REDIR followed by '&' DIGIT
+WORD                   # WORDCHARS
+REST                   # everything to the end of the physical line (after REM or ':')
+END
+"""
+
+Line:        AT? Seq END
+Seq:         AndOr (AMP AndOr)* AMP?
+AndOr:       Pipeline ((AND | OR) Pipeline)*
+Pipeline:    Command (PIPE Command)*
+Command:     AT* ( Block | If | For | Rem | Label | Simple | <empty> )
+
+Block:       LPAREN (NL* Seq)* NL* RPAREN Redirection*
+Simple:      (WORD | Redirection)+                 # the text keeps its spaces, minus redirections
+Redirection: REDIR WORD | DUP
+Rem:         'rem' REST
+Label:       ':' REST
+
+If:          'if' IfFlag* Condition Body
+IfFlag:      '/i' | 'not'
+Condition:   'exist' Operand | 'defined' Operand | 'errorlevel' Operand | 'cmdextversion' Operand
+           | Operand '==' Operand
+           | Operand ('equ' | 'neq' | 'lss' | 'leq' | 'gtr' | 'geq') Operand
+Operand:     WORD                                  # quotes kept; the left one also ends at '=='
+Body:        Block 'else' Seq                      # IF only
+           | Block Seq-continuation                # the block is the first command of the Seq
+           | Seq
+
+For:         'for' ForSwitch* '%' VAR 'in' LPAREN SetText RPAREN 'do' Body
+ForSwitch:   '/d' | '/l' | '/r' Root? | '/f' Options?
+```
+
+Keywords are matched case-insensitively and only as whole words. The tree types are in
+`crates/cmd-core/src/ast.rs`; the parser is `crates/cmd-core/src/parse.rs`.
+
+## 5. Execution
+
+### 5.1 Frames and control flow ✅
+
+- `GOTO label` searches from the line after the current one to the end, then from the top. Labels
+  compare case-insensitively up to the first delimiter. A missing label ends all batch processing.
+- `GOTO :EOF` and `EXIT /B [n]` leave the current frame; `EXIT [n]` ends the interpreter. Without
+  `n`, the code is the current ERRORLEVEL.
+- `CALL :label args` pushes a frame on the same script (`%0` is `:label`); `CALL file.bat args`
+  pushes one on another script. A batch file named without `CALL` **replaces** the running one.
+- `CALL command` percent-expands its text a second time (`call echo %%x%%`), starts from
+  ERRORLEVEL 0, and runs the command. `(call )` sets ERRORLEVEL 0, `(call)` sets 1.
+- ⚠️ FOR variables of the caller are not visible in a called frame. cmd exposes them inside any
+  FOR body the callee runs; that quirk is not reproduced yet.
+- `SETLOCAL` saves environment, current directories, extensions and delayed expansion (32 levels
+  per frame); `ENDLOCAL` restores; a frame's leftover levels are restored when it ends.
+  `endlocal & set x=%x%` works because phase 1 ran before `ENDLOCAL`.
+
+### 5.2 Redirection and pipes ✅ ⚠️
+
+- `>`, `>>`, `<`, `n>`, `n>&m` are applied left to right. `NUL` discards, `CON` is the console.
+  An unopenable target reports *The system cannot find the path specified.* and skips the command.
+- Each side of `a | b` runs as a child interpreter: changes to variables or the current directory
+  do not survive it. ⚠️ The left side runs to completion before the right side starts (its output
+  is buffered); a pipe between two programs does not stream yet.
+
+### 5.3 ERRORLEVEL ⚠️
+
+Programs set ERRORLEVEL to their exit code. Built-ins set it to 1 on failure and leave it alone on
+success, except `VER` and `CALL` (reset to 0), `SETLOCAL` with arguments (0), and `EXIT /B n`. An
+unknown command sets 9009. ⚠️ cmd distinguishes `.bat` and `.cmd` here (in `.cmd` files `SET`,
+`PATH`, `PROMPT` … clear ERRORLEVEL on success); that is not modelled yet. On Unix a process exit
+status keeps only the low 8 bits (9009 → 49).
+
+### 5.4 Program lookup ✅
+
+A name with a path is resolved against the current directories; otherwise the current directory,
+then every `PATH` entry. In each place: the name itself when it has an extension, then the name
+with each `PATHEXT` extension, then (non-Windows) a native executable without extension, then for a
+missing `name.exe` or `name.com` a native `name`. `.bat`/`.cmd` run in this interpreter. Programs
+get their arguments split by the Microsoft C runtime rules; on Windows the raw command line is
+passed instead.
+
+## 6. Commands
+
+| Command | Status | Notes |
+| --- | :---: | --- |
+| `ECHO` | ✅ | `echo.` `echo:` `echo(` `echo/` print the rest; a bare `ECHO` prints the state. |
+| `SET` | ✅ | `name=value` (trailing spaces kept), `"name=value"rest`, prefix listing, `/A`, `/P`. |
+| `SETLOCAL`, `ENDLOCAL` | ✅ | |
+| `IF` | ✅ | `==` compares strings; `EQU`… compare numbers (decimal, `0x`, octal) when both sides are numbers. |
+| `FOR` | ✅ | Plain, `/D`, `/R`, `/L`, `/F` (`eol skip delims tokens usebackq`, strings, files, command output). |
+| `GOTO`, `CALL`, `SHIFT`, `EXIT` | ✅ | `SHIFT /n`. |
+| `REM`, `::` | ✅ | |
+| `CD`/`CHDIR`, `PUSHD`, `POPD`, `X:` | ✅ | One current directory per drive. ⚠️ `PUSHD` of a UNC path does not map a drive. |
+| `MD`/`MKDIR`, `RD`/`RMDIR` | ✅ | `MD` creates intermediate directories; `RD /S /Q`. |
+| `DEL`/`ERASE` | ✅ | `/S /Q`; asks before `*`; a miss does not set ERRORLEVEL. ⚠️ `/A`, `/P` ignored. |
+| `COPY` | ⚠️ | Files, wildcards, `a+b` concatenation. `/A` `/B` text modes ignored. |
+| `MOVE`, `REN`/`RENAME` | ✅ | Wildcard renames (`*.txt *.bak`). |
+| `TYPE` | ✅ | |
+| `DIR` | ⚠️ | `/B`, `/S`, `/A[:D|-D]`; the long format has no free-space line. `/O`, `/W`, `/P` ignored. |
+| `PATH`, `PROMPT`, `TITLE`, `VER`, `VOL`, `CHCP`, `VERIFY`, `BREAK`, `CLS`, `COLOR`, `PAUSE` | ✅ | `VER` prints `Cmd [Version 10.0.19045] v<own version>` (COMMAND: `[Version 6.22]`), the shape scripts parse. `COLOR` is accepted and ignored; `CHCP` reports 65001. |
+| `DATE`, `TIME` | ⚠️ | `/T` and display only; the clock is never set. US format. |
+| `START` | ⚠️ | Runs the program without waiting (`/WAIT` waits); no new window. |
+| `ASSOC`, `FTYPE`, `MKLINK`, `DPATH` | ❌ | |
+
+Dynamic variables: `%CD%`, `%__CD__%`, `%DATE%`, `%TIME%`, `%RANDOM%`, `%ERRORLEVEL%`,
+`%CMDEXTVERSION%`, `%CMDCMDLINE%`, `%HIGHESTNUMANODENUMBER%`. A defined variable of the same name
+hides them.
+
+## 7. Applets
+
+On Windows these are separate programs; batch files call them by name. On Unix the same names are
+different programs (`find`, `sort`, `timeout`), so when called by their Windows name (with or
+without `.exe`) the applet runs, unless a real `.exe`/`.com`/`.bat`/`.cmd` of that name is found.
+
+| Applet | Status | Notes |
+| --- | :---: | --- |
+| `FIND` | ✅ | `/V /C /N /I`, files or stdin. |
+| `FINDSTR` | ⚠️ | `/I /V /L /R /B /E /X /N /M /C:`; regex `. * ^ $ [..] [^..] \< \> \x`. No `/S`, `/G`, `/F`. |
+| `SORT` | ⚠️ | Case-insensitive, `/R`. No `/+n`. |
+| `MORE` | ⚠️ | Passes text through; no paging. |
+| `WHERE` | ⚠️ | Current directory and `PATH`; no `/R`. |
+| `TIMEOUT` | ⚠️ | `/T n`, `/NOBREAK`; a key press does not cut it short. |
+| `CHOICE`, `XCOPY`, `ROBOCOPY`, `TASKLIST`, `PING` | ❌ | |
+
+## 8. The host on Unix
+
+- **Drives.** `Z:` is `/`. `CMD_DRIVES="C=/home/me/c;D=/mnt/data"` adds or replaces drives. A host
+  path is shown with the drive of the longest matching root.
+- **Case.** A path component that does not exist with its exact spelling is matched
+  case-insensitively, so `CALL Lib\Helper.BAT` finds `lib/helper.bat`.
+- **Environment.** `PATH` is shown in Windows form (`Z:\usr\bin;…`) and handed back to programs in
+  Unix form. Missing Windows variables are filled in: `OS=Windows_NT`, `COMSPEC`, `PATHEXT`,
+  `PROMPT`, `TEMP`/`TMP`, `USERPROFILE`, `HOMEDRIVE`/`HOMEPATH`, `USERNAME`, `COMPUTERNAME`.
+- **Arguments.** For a native program, an argument that is an absolute path on a mapped drive is
+  translated to the host path; a relative one containing `\` is translated when it names something
+  that exists. Everything else is passed unchanged.
+- **Windows programs.** A `.exe`/`.com` is started through `CMD_EXE_RUNNER` (e.g. `wine`) when that
+  variable is set; otherwise it is reported as not runnable.
+- **Line endings.** Output uses LF; on Windows CRLF.
+
+## 9. Conformance corpus
+
+`tests/corpus/name.bat` runs in a fresh copy of the corpus directory; stdout must equal `name.out`
+byte for byte (CRLF normalized) and the exit status `name.exit` (0 when absent). Files starting with
+`_` are helpers, not cases. The corpus is language-neutral on purpose: any implementation of cmd
+— this one, Polypiler's batch frontend, the real cmd.exe — can be run against it.
+
+The **oracle** is Wine's `cmd` (LGPL-2.1-or-later): `cargo test -- --ignored` runs every case under
+`wine cmd /c` as well. Where Wine is known to differ from cmd.exe, the case says so in a
+`:: wine-differs: <what>` line and is skipped by the oracle; the recorded output is cmd.exe's. Where
+only older Wine versions are wrong, the case says `:: wine-min: <major> (<what>)` and the oracle skips
+it on a Wine older than that.
+
+The `polypiler-*.bat` cases are Polypiler's batch fixtures (`tests/fixtures/batch`, same author,
+LGPL-3.0-or-later), taken over unchanged apart from a `wine-differs` line where needed.
+
+## 10. Sources
+
+Following the sourcing ladder of `AGENTS.md`:
+
+1. **Wine `programs/cmd`** (LGPL-2.1-or-later, compatible): used as the executable oracle for the
+   corpus. No code was taken over; where its behaviour differs from cmd.exe, cmd.exe wins (§9).
+2. ReactOS and FreeDOS command interpreters (GPL): not consulted.
+3. Microsoft's command reference (`learn.microsoft.com/windows-server/administration/windows-commands`)
+   for the documented syntax of every command and switch.
+4. The phase model of §3 follows the analysis by Dave Benham and Jan Erik ("jeb") on Stack Overflow,
+   *How does the Windows Command Interpreter (CMD.EXE) parse scripts?*, and SS64's command pages,
+   each checked against Wine before being relied on.
+
+The message texts (*The system cannot find the path specified.* and friends) are copied exactly:
+scripts match on them.

@@ -1,0 +1,13 @@
+at start
+sub :sub [one] [two three] [four] [one "two three" four]
+back with 7
+noargs []
+a b
+b c
+b d 
+depth 3
+depth 2
+depth 1
+call  twice
+call again twice
+done

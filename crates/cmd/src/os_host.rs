@@ -1,0 +1,352 @@
+//! The [`Host`] of a real operating system.
+
+use std::any::Any;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, BufRead, IsTerminal, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::rc::Rc;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use chrono::{Datelike, Local, Timelike};
+use cmd_core::host::*;
+
+use crate::drives::DriveMap;
+
+/// A file opened for writing.
+struct OsFile(File);
+
+impl Write for OsFile {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0.write(buf)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
+}
+
+impl HostFile for OsFile {
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+/// The host of the running process.
+pub struct OsHost {
+    pub drives: DriveMap,
+    rng: u64,
+}
+
+impl OsHost {
+    pub fn new(drives: DriveMap) -> Self {
+        let seed = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(1);
+        Self { drives, rng: seed | 1 }
+    }
+
+    fn host_path(&self, win: &str) -> io::Result<PathBuf> {
+        self.drives.resolve(win).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "unmapped drive"))
+    }
+
+    #[cfg(not(windows))]
+    /// Turns a Windows-path argument into a host path where that is unambiguous: an absolute path
+    /// on a mapped drive always, a relative one with backslashes when it names something that exists.
+    fn translate_arg(&self, arg: &str, cwd: &Path) -> String {
+        if self.drives.is_mapped_absolute(arg) {
+            if let Some(p) = self.drives.resolve(arg) {
+                let mut s = p.to_string_lossy().into_owned();
+                if arg.ends_with(['\\', '/']) && !s.ends_with('/') {
+                    s.push('/');
+                }
+                return s;
+            }
+        }
+        if arg.contains('\\') && !arg.starts_with('\\') {
+            let candidate = arg.replace('\\', "/");
+            let full = cwd.join(&candidate);
+            if full.exists() || full.parent().is_some_and(|p| p != cwd && p.is_dir()) {
+                return candidate;
+            }
+        }
+        arg.to_string()
+    }
+
+    fn stdin_for(&self, source: &Source) -> io::Result<(Stdio, Option<Vec<u8>>)> {
+        Ok(match source {
+            Source::Console => (Stdio::inherit(), None),
+            Source::Null => (Stdio::null(), None),
+            Source::File(p) => (Stdio::from(File::open(self.host_path(p)?)?), None),
+            Source::Bytes(cursor) => {
+                let c = cursor.borrow();
+                let pos = (c.position() as usize).min(c.get_ref().len());
+                (Stdio::piped(), Some(c.get_ref()[pos..].to_vec()))
+            }
+        })
+    }
+}
+
+fn local_time(t: chrono::DateTime<Local>) -> LocalTime {
+    LocalTime {
+        year: t.year(),
+        month: t.month(),
+        day: t.day(),
+        hour: t.hour(),
+        minute: t.minute(),
+        second: t.second(),
+        centisecond: t.nanosecond() / 10_000_000 % 100,
+        weekday: t.weekday().num_days_from_sunday(),
+    }
+}
+
+fn info(path: &Path, meta: &fs::Metadata) -> FileInfo {
+    #[cfg(unix)]
+    let executable = {
+        use std::os::unix::fs::PermissionsExt;
+        meta.is_file() && meta.permissions().mode() & 0o111 != 0
+    };
+    #[cfg(not(unix))]
+    let executable = false;
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    FileInfo {
+        is_dir: meta.is_dir(),
+        size: meta.len(),
+        readonly: meta.permissions().readonly(),
+        hidden: name.starts_with('.') && name != "." && name != "..",
+        executable,
+        modified: meta.modified().ok().map(|m| local_time(m.into())),
+    }
+}
+
+impl Host for OsHost {
+    fn console_write(&mut self, err: bool, data: &[u8]) {
+        if err {
+            let mut e = io::stderr().lock();
+            let _ = e.write_all(data);
+            let _ = e.flush();
+        } else {
+            let mut o = io::stdout().lock();
+            let _ = o.write_all(data);
+            let _ = o.flush();
+        }
+    }
+
+    fn console_read_line(&mut self) -> Option<String> {
+        let mut line = String::new();
+        match io::stdin().lock().read_line(&mut line) {
+            Ok(0) | Err(_) => None,
+            Ok(_) => Some(line.trim_end_matches(['\r', '\n']).to_string()),
+        }
+    }
+
+    fn console_clear(&mut self) {
+        if io::stdout().is_terminal() {
+            self.console_write(false, b"\x1b[2J\x1b[H");
+        }
+    }
+
+    fn console_title(&mut self, title: &str) {
+        if io::stdout().is_terminal() {
+            self.console_write(false, format!("\x1b]0;{title}\x07").as_bytes());
+        }
+    }
+
+    fn is_interactive(&self) -> bool {
+        io::stdin().is_terminal()
+    }
+
+    fn metadata(&self, path: &str) -> Option<FileInfo> {
+        let p = self.drives.resolve(path)?;
+        fs::metadata(&p).ok().map(|m| info(&p, &m))
+    }
+
+    fn canonicalize(&self, path: &str) -> Option<String> {
+        let p = self.drives.resolve(path)?;
+        p.symlink_metadata().ok()?;
+        Some(self.drives.to_windows(&p))
+    }
+
+    fn read_dir(&self, path: &str) -> io::Result<Vec<DirEntry>> {
+        let p = self.host_path(path)?;
+        let mut out = Vec::new();
+        for entry in fs::read_dir(&p)? {
+            let entry = entry?;
+            let full = entry.path();
+            if let Ok(meta) = fs::metadata(&full) {
+                out.push(DirEntry { name: entry.file_name().to_string_lossy().into_owned(), info: info(&full, &meta) });
+            }
+        }
+        Ok(out)
+    }
+
+    fn read_file(&self, path: &str) -> io::Result<Vec<u8>> {
+        fs::read(self.host_path(path)?)
+    }
+
+    fn create_file(&mut self, path: &str, append: bool) -> io::Result<Box<dyn HostFile>> {
+        let p = self.host_path(path)?;
+        let f = OpenOptions::new().write(true).create(true).append(append).truncate(!append).open(p)?;
+        Ok(Box::new(OsFile(f)))
+    }
+
+    fn remove_file(&mut self, path: &str) -> io::Result<()> {
+        fs::remove_file(self.host_path(path)?)
+    }
+
+    fn create_dir(&mut self, path: &str) -> io::Result<()> {
+        fs::create_dir(self.host_path(path)?)
+    }
+
+    fn remove_dir(&mut self, path: &str) -> io::Result<()> {
+        fs::remove_dir(self.host_path(path)?)
+    }
+
+    fn rename(&mut self, from: &str, to: &str) -> io::Result<()> {
+        fs::rename(self.host_path(from)?, self.host_path(to)?)
+    }
+
+    fn copy_file(&mut self, from: &str, to: &str) -> io::Result<()> {
+        fs::copy(self.host_path(from)?, self.host_path(to)?).map(|_| ())
+    }
+
+    fn spawn(&mut self, request: SpawnRequest) -> io::Result<i32> {
+        let program = self.host_path(&request.program)?;
+        let cwd = self.host_path(&request.cwd)?;
+        let ext = program.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+        let runner = request.env.iter().find(|(k, _)| k.eq_ignore_ascii_case("CMD_EXE_RUNNER")).map(|(_, v)| v.clone());
+        let mut cmd = if !cfg!(windows) && (ext == "exe" || ext == "com") {
+            // A Windows program on a non-Windows host: hand it to the configured runner (e.g. wine).
+            let Some(runner) = runner else {
+                return Err(io::Error::other("is a Windows program; set CMD_EXE_RUNNER (e.g. wine) to run it"));
+            };
+            let mut c = Command::new(runner);
+            c.arg(&program);
+            c
+        } else {
+            Command::new(&program)
+        };
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.raw_arg(request.raw_args.trim_start());
+        }
+        #[cfg(not(windows))]
+        cmd.args(request.args.iter().map(|a| self.translate_arg(a, &cwd)));
+        cmd.current_dir(&cwd);
+        cmd.env_clear();
+        for (k, v) in &request.env {
+            if !cfg!(windows) && k.eq_ignore_ascii_case("PATH") {
+                let host: Vec<String> = v
+                    .split(';')
+                    .filter(|d| !d.is_empty())
+                    .filter_map(|d| self.drives.to_host(d))
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .collect();
+                cmd.env("PATH", host.join(":"));
+            } else {
+                cmd.env(k, v);
+            }
+        }
+        let (stdin, feed) = self.stdin_for(&request.stdin)?;
+        cmd.stdin(stdin);
+
+        // Buffers get an OS pipe each; when stdout and stderr share one (2>&1 into a pipe) the
+        // child writes both into the same pipe, so their order survives.
+        let mut pipes: Vec<(Rc<std::cell::RefCell<Vec<u8>>>, io::PipeReader)> = Vec::new();
+        let mut writers: Vec<(Rc<std::cell::RefCell<Vec<u8>>>, io::PipeWriter)> = Vec::new();
+        let mut make = |sink: &Sink, is_err: bool| -> io::Result<Stdio> {
+            Ok(match sink {
+                Sink::Console => {
+                    if is_err {
+                        Stdio::from(io::stdout())
+                    } else {
+                        Stdio::inherit()
+                    }
+                }
+                Sink::ConsoleErr => {
+                    if is_err {
+                        Stdio::inherit()
+                    } else {
+                        Stdio::from(io::stderr())
+                    }
+                }
+                Sink::Null => Stdio::null(),
+                Sink::File(f) => {
+                    let mut f = f.borrow_mut();
+                    f.flush()?;
+                    let file = f.as_any().downcast_ref::<OsFile>().ok_or_else(|| io::Error::other("foreign file"))?;
+                    Stdio::from(file.0.try_clone()?)
+                }
+                Sink::Buffer(b) => match writers.iter().find(|(rc, _)| Rc::ptr_eq(rc, b)) {
+                    Some((_, w)) => Stdio::from(w.try_clone()?),
+                    None => {
+                        let (r, w) = io::pipe()?;
+                        let stdio = Stdio::from(w.try_clone()?);
+                        writers.push((b.clone(), w));
+                        pipes.push((b.clone(), r));
+                        stdio
+                    }
+                },
+            })
+        };
+        let stdout = make(&request.stdout, false)?;
+        let stderr = make(&request.stderr, true)?;
+        cmd.stdout(stdout);
+        cmd.stderr(stderr);
+        let mut child = cmd.spawn()?;
+        drop(writers);
+        drop(cmd);
+        if let Some(data) = feed {
+            if let Some(mut stdin) = child.stdin.take() {
+                std::thread::spawn(move || {
+                    let _ = stdin.write_all(&data);
+                });
+            }
+        }
+        if !request.wait {
+            return Ok(0);
+        }
+        let readers: Vec<_> = pipes
+            .into_iter()
+            .map(|(buf, mut r)| {
+                let handle = std::thread::spawn(move || {
+                    let mut data = Vec::new();
+                    let _ = r.read_to_end(&mut data);
+                    data
+                });
+                (buf, handle)
+            })
+            .collect();
+        let status = child.wait()?;
+        for (buf, handle) in readers {
+            if let Ok(data) = handle.join() {
+                buf.borrow_mut().extend_from_slice(&data);
+            }
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::ExitStatusExt;
+            if let Some(sig) = status.signal() {
+                return Ok(128 + sig);
+            }
+        }
+        Ok(status.code().unwrap_or(1))
+    }
+
+    fn sleep(&mut self, milliseconds: u64) {
+        std::thread::sleep(std::time::Duration::from_millis(milliseconds));
+    }
+
+    fn now(&self) -> LocalTime {
+        local_time(Local::now())
+    }
+
+    fn random(&mut self) -> u32 {
+        self.rng ^= self.rng << 13;
+        self.rng ^= self.rng >> 7;
+        self.rng ^= self.rng << 17;
+        (self.rng >> 16) as u32
+    }
+
+    fn newline(&self) -> &'static str {
+        if cfg!(windows) { "\r\n" } else { "\n" }
+    }
+}

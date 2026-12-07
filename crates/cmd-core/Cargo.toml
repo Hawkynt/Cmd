@@ -1,0 +1,11 @@
+[package]
+name = "cmd-core"
+version = "0.1.0"
+description = "The domain of the cmd.exe / COMMAND.COM interpreter: phases, parser, interpreter and built-in commands, free of any OS dependency"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+
+[dependencies]
