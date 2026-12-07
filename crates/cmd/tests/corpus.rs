@@ -147,7 +147,8 @@ fn corpus_agrees_with_wine_cmd() {
 }
 
 /// The ground truth: Windows' own cmd.exe must agree with every case. With `CORPUS_RECORD` set to a
-/// folder, it also writes what cmd.exe printed there as `name.out`/`name.exit`, so a new case is
+/// folder, it also writes what cmd.exe printed there as `name.out`/`name.exit` (and its stderr as
+/// `name.err`), so a new case is
 /// recorded from the real thing (ci.yml keeps that folder as an artifact).
 #[test]
 #[ignore = "ExternalInterop: needs Windows' own cmd.exe"]
@@ -170,6 +171,8 @@ fn corpus_agrees_with_windows_cmd() {
             let code = output.status.code().unwrap_or(-1);
             if let Some(rec) = &record {
                 fs::write(rec.join(format!("{}.out", stem(case))), &out).expect("record");
+                // Not compared (the corpus is stdout only), but it shows cmd.exe's message texts.
+                fs::write(rec.join(format!("{}.err", stem(case))), &output.stderr).expect("record");
                 if code != 0 {
                     fs::write(rec.join(format!("{}.exit", stem(case))), format!("{code}\n")).expect("record");
                 }

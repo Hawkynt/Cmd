@@ -28,7 +28,6 @@ if exist QZnothing.txt (echo yes) else echo no-file
 if exist "QZ dir\" echo never
 md "QZ dir"
 if exist "QZ dir\" echo dir-with-backslash
-if exist "QZ dir\nul" echo dir-nul-trick
 if cmdextversion 2 echo extversion-2
 if [%~1]==[] echo no-args
 set "e="

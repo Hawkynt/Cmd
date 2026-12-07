@@ -8,6 +8,9 @@ use crate::interp::{Dialect, Flow, Interpreter, Io, parse_int, strip_quotes};
 use crate::parse::is_delim;
 use crate::winpath;
 
+/// The commands that set ERRORLEVEL to 0 on success in a `.cmd` file (spec §5.3).
+const CLEARS_IN_CMD: &[&str] = &["SET", "PATH", "PROMPT", "ASSOC", "FTYPE", "DPATH", "APPEND"];
+
 const BUILTINS: &[&str] = &[
     "ASSOC", "DPATH", "FTYPE", "MKLINK", "BREAK", "CALL", "CD", "CHDIR", "CHCP", "CLS", "COLOR", "COPY", "DATE", "DEL",
     "DIR", "ECHO", "ENDLOCAL", "ERASE", "EXIT", "FOR", "GOTO", "IF", "MD", "MKDIR", "MOVE", "PATH", "PAUSE", "POPD",
@@ -89,6 +92,20 @@ impl<H: Host> Interpreter<H> {
         if !is_builtin(name, self.extensions) {
             return None;
         }
+        let flow = self.dispatch(name, rest, io)?;
+        // In a `.cmd` file these clear ERRORLEVEL when they succeed; a `.bat` keeps it (spec §5.3).
+        if CLEARS_IN_CMD.contains(&name) && self.last_code == 0 && self.in_cmd_file() {
+            self.errorlevel = 0;
+        }
+        Some(flow)
+    }
+
+    /// Whether the running batch file is a `.cmd` file.
+    fn in_cmd_file(&self) -> bool {
+        self.current_script().is_some_and(|(s, _)| s.path.to_ascii_lowercase().ends_with(".cmd"))
+    }
+
+    fn dispatch(&mut self, name: &str, rest: &str, io: &Io) -> Option<Flow> {
         Some(match name {
             "ECHO" => self.cmd_echo(rest, io),
             "SET" => self.cmd_set(rest, io),
@@ -219,7 +236,8 @@ impl<H: Host> Interpreter<H> {
     fn cmd_echo(&mut self, rest: &str, io: &Io) -> Flow {
         let Some(first) = rest.chars().next() else {
             let state = if self.echo { "on" } else { "off" };
-            self.outln(io, &format!("ECHO is {state}."));
+            let stop = if self.dialect == Dialect::Command { "" } else { "." };
+            self.outln(io, &format!("ECHO is {state}{stop}"));
             return self.ok();
         };
         let after = &rest[first.len_utf8()..];
@@ -227,7 +245,8 @@ impl<H: Host> Interpreter<H> {
             let word = after.trim();
             if word.is_empty() {
                 let state = if self.echo { "on" } else { "off" };
-                self.outln(io, &format!("ECHO is {state}."));
+                let stop = if self.dialect == Dialect::Command { "" } else { "." };
+                self.outln(io, &format!("ECHO is {state}{stop}"));
                 return self.ok();
             }
             if word.eq_ignore_ascii_case("on") {
@@ -262,7 +281,12 @@ impl<H: Host> Interpreter<H> {
                     }
                     self.ok()
                 }
-                Err(e) => self.fail(io, &e.to_string()),
+                Err(e) => {
+                    self.fail(io, &e.to_string());
+                    self.errorlevel = e.code();
+                    self.last_code = e.code();
+                    Flow::Next
+                }
             };
         }
         if self.extensions && lower.starts_with("/p") {

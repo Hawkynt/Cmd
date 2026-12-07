@@ -17,6 +17,8 @@ pub enum ParseError {
     Unexpected(String),
     /// `The syntax of the command is incorrect.`
     Syntax,
+    /// An error phase 1 found (an invalid `%~`), with its message.
+    Expansion(String),
 }
 
 impl std::fmt::Display for ParseError {
@@ -25,6 +27,7 @@ impl std::fmt::Display for ParseError {
             ParseError::Incomplete => write!(f, "The syntax of the command is incorrect."),
             ParseError::Unexpected(t) => write!(f, "{t} was unexpected at this time."),
             ParseError::Syntax => write!(f, "The syntax of the command is incorrect."),
+            ParseError::Expansion(m) => f.write_str(m),
         }
     }
 }

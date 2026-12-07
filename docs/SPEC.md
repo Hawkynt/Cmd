@@ -15,7 +15,14 @@ Two interpreters, one engine:
 
 COMMAND.COM is modelled as cmd with extensions off; the differences that matter to batch files —
 no `SETLOCAL`, `CALL :label`, `GOTO :EOF`, `SET /A`, `SET /P`, `IF /I`, comparison operators,
-`FOR` switches, `%~` modifiers, `%VAR:~n,m%` — all hang off that one switch.
+`FOR` switches, `%~` modifiers, `%VAR:~n,m%` — all hang off that one switch. What the dialect
+changes beyond that is taken from COMMAND.COM's own source (MS-DOS 4.0, MIT, see §10):
+
+- `GOTO` searches from the **top** of the file, compares at most the first **8** characters of the
+  label (case-insensitive) and, for a label shorter than 8, needs a blank or the line end after it in
+  the file. A missing label prints `Label not found` and ends the batch file.
+- A bare `ECHO` prints `ECHO is off` / `ECHO is on` (no period); an unknown command prints
+  `Bad command or file name` and leaves ERRORLEVEL alone.
 
 ## 2. Ubiquitous language
 
@@ -216,12 +223,12 @@ Keywords are matched case-insensitively and only as whole words. The tree types 
   nonexistent pipe.* once and stops. cmd keeps running it (an endless producer would never end); a
   Unix shell ends it, and so does this.
 
-### 5.3 ERRORLEVEL ⚠️
+### 5.3 ERRORLEVEL ✅
 
 Programs set ERRORLEVEL to their exit code. Built-ins set it to 1 on failure and leave it alone on
 success, except `VER` and `CALL` (reset to 0), `SETLOCAL` with arguments (0), and `EXIT /B n`. An
-unknown command sets 9009. ⚠️ cmd distinguishes `.bat` and `.cmd` here (in `.cmd` files `SET`,
-`PATH`, `PROMPT` … clear ERRORLEVEL on success); that is not modelled yet. On Unix a process exit
+unknown command sets 9009. In a `.cmd` file (not a `.bat`) `SET`, `PATH`, `PROMPT`, `ASSOC`,
+`FTYPE`, `DPATH` and `APPEND` set ERRORLEVEL to 0 on success. On Unix a process exit
 status keeps only the low 8 bits (9009 → 49).
 
 ### 5.4 Program lookup ✅
@@ -362,8 +369,14 @@ byte for byte (CRLF normalized) and the exit status `name.exit` (0 when absent).
 `_` are helpers, not cases. The corpus is language-neutral on purpose: any implementation of cmd
 — this one, Polypiler's batch frontend, the real cmd.exe — can be run against it.
 
-The **oracle** is Wine's `cmd` (LGPL-2.1-or-later): `cargo test -- --ignored` runs every case under
-`wine cmd /c` as well. Where Wine is known to differ from cmd.exe, the case says so in a
+The **ground truth** is Windows' own cmd.exe: on Windows, `cargo test -- --ignored` runs every case
+under `%SystemRoot%\System32\cmd.exe /d /c` too, and with `CORPUS_RECORD=<folder>` writes what it
+printed there as `name.out`/`name.exit` — that is how a new case gets recorded (CI keeps the folder
+as the `cmd-exe-corpus` artifact). A case may also be a `.cmd` file, which cmd.exe treats slightly
+differently from a `.bat` (§5.3).
+
+The **oracle** that runs anywhere is Wine's `cmd` (LGPL-2.1-or-later): `cargo test -- --ignored` runs
+every case under `wine cmd /c` as well. Where Wine is known to differ from cmd.exe, the case says so in a
 `:: wine-differs: <what>` line and is skipped by the oracle; the recorded output is cmd.exe's. Where
 only older Wine versions are wrong, the case says `:: wine-min: <major> (<what>)` and the oracle skips
 it on a Wine older than that.
@@ -379,6 +392,11 @@ Following the sourcing ladder of `AGENTS.md`:
    corpus. No code was taken over; where its behaviour differs from cmd.exe, cmd.exe wins (§9).
    Wine's `fc` comparison (longest common subsequence, one line of context each side) is ported to
    Rust with attribution; Wine's `attrib` gives the flag columns and the `user.DOSATTRIB` format.
+   **Microsoft's MS-DOS 4.0 source** (`github.com/microsoft/MS-DOS`, MIT, compatible): COMMAND.COM's
+   `GOTO` label search (`TBATCH2.ASM`) and its message texts (`COMMAND.SKL`) give the COMMAND
+   dialect's rules of §1; no code was taken over (it is 8086 assembly).
+   **Windows' own cmd.exe** is the ground truth: CI runs the whole corpus under it on
+   `windows-latest` and keeps what it printed (§9).
 2. ReactOS and FreeDOS command interpreters (GPL): not consulted.
 3. Microsoft's command reference (`learn.microsoft.com/windows-server/administration/windows-commands`)
    for the documented syntax of every command and switch; the MS-DOS 6.22 help (`HELP.COM`) and

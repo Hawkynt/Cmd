@@ -29,7 +29,32 @@ const MODIFIERS: &str = "fdpnxsatz";
 /// `%`, parameters expand, and an undefined `%VAR%` or a lone `%` vanishes. On the command line an
 /// undefined variable is left as written.
 pub fn percent(line: &str, batch: bool, x: &dyn Expander) -> String {
+    percent_checked(line, batch, x).unwrap_or_else(|e| e.text)
+}
+
+/// A `%~` that names no parameter: cmd.exe reports it and stops the batch file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InvalidTilde {
+    /// The offending text, from `%~` to the next blank.
+    pub usage: String,
+    /// The line with the bad `%~` left out, for callers that carry on.
+    pub text: String,
+}
+
+impl std::fmt::Display for InvalidTilde {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "The following usage of the path operator in batch-parameter substitution is invalid: {}\n\nFor valid formats type CALL /? or FOR /?",
+            self.usage
+        )
+    }
+}
+
+/// Phase 1 like [`percent`], but an invalid `%~` in a batch file is an error.
+pub fn percent_checked(line: &str, batch: bool, x: &dyn Expander) -> Result<String, InvalidTilde> {
     let c: Vec<char> = line.chars().collect();
+    let mut invalid: Option<String> = None;
     let mut out = String::with_capacity(line.len());
     let mut i = 0;
     while i < c.len() {
@@ -80,6 +105,12 @@ pub fn percent(line: &str, batch: bool, x: &dyn Expander) -> String {
                         i = j + 1;
                         continue;
                     }
+                    if invalid.is_none() {
+                        let end = c[i..].iter().position(|ch| ch.is_whitespace()).map_or(c.len(), |k| i + k);
+                        invalid = Some(c[i..end].iter().collect());
+                    }
+                    i += 2;
+                    continue;
                 }
                 _ => {}
             }
@@ -100,6 +131,16 @@ pub fn percent(line: &str, batch: bool, x: &dyn Expander) -> String {
             continue;
         }
         let spec: String = c[i + 1..close].iter().collect();
+        // In a batch file an undefined `%VAR:…%` loses only `%VAR:`; the scan goes on after the colon
+        // (`%e:a=b%` with e undefined leaves `a=b` and a `%` that may open the next variable).
+        if batch && x.extensions() {
+            if let Some(colon) = spec.find(':') {
+                if x.var(&spec[..colon]).is_none() {
+                    i += 1 + colon + 1;
+                    continue;
+                }
+            }
+        }
         match expand_spec(&spec, x) {
             Some(v) => {
                 out.push_str(&v);
@@ -116,7 +157,10 @@ pub fn percent(line: &str, batch: bool, x: &dyn Expander) -> String {
             }
         }
     }
-    out
+    match invalid {
+        Some(usage) => Err(InvalidTilde { usage, text: out }),
+        None => Ok(out),
+    }
 }
 
 /// Looks up `NAME` or `NAME:~n,m` / `NAME:old=new`.
@@ -250,6 +294,12 @@ pub fn for_vars(text: &str, vars: &[(char, String)], x: &dyn Expander) -> String
             if matched {
                 continue;
             }
+            // `%~` itself may be the FOR variable (`for %%~ in (t)`).
+            if let Some(value) = lookup('~') {
+                out.push_str(value);
+                i += 2;
+                continue;
+            }
         } else if let Some(value) = lookup(c[i + 1]) {
             out.push_str(value);
             i += 2;
@@ -286,7 +336,8 @@ pub fn delayed(text: &str, x: &dyn Expander) -> String {
                     }
                     i += k + 2;
                 }
-                None => i = c.len(),
+                // An unpaired `!` vanishes on its own; the text after it stays.
+                None => i += 1,
             },
             ch => {
                 out.push(ch);
@@ -352,6 +403,8 @@ mod tests {
         assert_eq!(percent("%undefined%end", true, &f), "end");
         assert_eq!(percent("50% off", true, &f), "50 off");
         assert_eq!(percent("[%amp%]", true, &f), "[a&b]");
+        assert_eq!(percent("[%e:a=b%] [%e:~1%]", true, &f), "[a=be:~1]");
+        assert_eq!(percent_checked("a [%~] b", true, &f).unwrap_err().usage, "%~]");
     }
 
     #[test]
@@ -398,6 +451,6 @@ mod tests {
         assert_eq!(delayed("!name! and !str:~0,5!", &f), "World and Hello");
         assert_eq!(delayed("hi^! !nope!x", &f), "hi! x");
         assert_eq!(delayed("no bang ^here", &f), "no bang ^here");
-        assert_eq!(delayed("lone ! bang", &f), "lone ");
+        assert_eq!(delayed("lone ! bang", &f), "lone  bang");
     }
 }

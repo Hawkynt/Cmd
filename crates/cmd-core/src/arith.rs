@@ -37,6 +37,21 @@ impl fmt::Display for ArithError {
     }
 }
 
+impl ArithError {
+    /// The ERRORLEVEL cmd.exe leaves after the error: the message's resource id (recorded from
+    /// cmd.exe, spec §6 `SET`).
+    pub fn code(&self) -> i32 {
+        match self {
+            ArithError::Unbalanced => 1073750988,
+            ArithError::MissingOperand => 1073750989,
+            ArithError::MissingOperator => 1073750990,
+            ArithError::InvalidNumber => 1073750991,
+            ArithError::TooLarge => 1073750992,
+            ArithError::DivideByZero => 1073750993,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 enum Tok {
     Num(i64),
@@ -71,8 +86,8 @@ fn tokenize(expr: &str) -> Result<Vec<Tok>, ArithError> {
             i += 1;
         }
         if i == start {
-            // A lone `<` or `>`.
-            return Err(ArithError::MissingOperand);
+            // A lone `<` or `>` is no operator (`3>2` is "Missing operator.", recorded from cmd.exe).
+            return Err(ArithError::MissingOperator);
         }
         let word: String = s[start..i].iter().collect();
         if ch.is_ascii_digit() {
@@ -229,6 +244,9 @@ fn apply(op: &str, a: i32, b: i32) -> Result<i32, ArithError> {
         "|" => a | b,
         "^" => a ^ b,
         "&" => a & b,
+        // A count outside 0..32 shifts everything out (recorded from cmd.exe: 1<<32 is 0).
+        "<<" if !(0..32).contains(&b) => 0,
+        ">>" if !(0..32).contains(&b) => a >> 31,
         "<<" => a.wrapping_shl(b as u32),
         ">>" => a.wrapping_shr(b as u32),
         "+" => a.wrapping_add(b),
@@ -303,6 +321,8 @@ mod tests {
     #[test]
     fn errors() {
         assert_eq!(eval("1/0"), Err(ArithError::DivideByZero));
+        assert_eq!(ArithError::DivideByZero.code(), 1073750993);
+        assert_eq!(eval("1<<32"), Ok(0));
         assert_eq!(eval("(1+2"), Err(ArithError::Unbalanced));
         assert_eq!(eval("08"), Err(ArithError::InvalidNumber));
         assert_eq!(eval("1 2"), Err(ArithError::MissingOperator));

@@ -20,6 +20,7 @@ echo multi^
  caret
 echo %%~nx0
 echo.off
+prompt $G
 echo on
 echo
 echo off
