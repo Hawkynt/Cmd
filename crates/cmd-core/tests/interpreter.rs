@@ -21,6 +21,8 @@ struct World {
     keys: Vec<Key>,
     links: Vec<(String, String, LinkKind)>,
     processes: Vec<ProcessInfo>,
+    /// Drives that exist but hold no reachable medium.
+    not_ready: Vec<char>,
 }
 
 #[derive(Clone, Default)]
@@ -176,6 +178,15 @@ impl Host for FakeHost {
     fn random(&mut self) -> u32 {
         4
     }
+    fn drive_state(&mut self, drive: char) -> DriveState {
+        if self.0.borrow().not_ready.contains(&drive.to_ascii_uppercase()) {
+            return DriveState::NotReady;
+        }
+        match self.metadata(&format!("{drive}:\\")) {
+            Some(m) if m.is_dir => DriveState::Ready,
+            _ => DriveState::Missing,
+        }
+    }
     fn os_version(&self) -> OsVersion {
         OsVersion { name: "Ubuntu 24.04.1 LTS".into(), version: "6.8.0-49-generic".into() }
     }
@@ -301,6 +312,37 @@ fn ver_names_the_host_operating_system() {
     let command = given();
     interpreter(&command, Options { dialect: Dialect::Command, ..Options::default() }).run_line("ver");
     assert_eq!(command.stdout(), "\nUbuntu 24.04.1 LTS Version 6.8.0-49-generic\n");
+}
+
+// Given an empty floppy drive A: and no drive Q:, cmd names each problem; COMMAND.COM says it
+// as MS-DOS did and asks Abort, Retry, Fail? until it gets an answer.
+#[test]
+fn drives_that_are_missing_or_not_ready_say_so() {
+    let host = given();
+    host.0.borrow_mut().not_ready.push('A');
+    let mut i = interpreter(&host, Options::default());
+    i.run_line("A:");
+    i.run_line("cd /d Q:\\");
+    i.run_line("pushd A:\\x");
+    i.run_line("dir A:");
+    assert_eq!(
+        host.stderr(),
+        "The device is not ready.\nThe system cannot find the drive specified.\nThe device is not ready.\nThe device is not ready.\n"
+    );
+    i.run_line("cd");
+    assert_eq!(host.stdout(), "C:\\work\n");
+
+    let dos = given();
+    dos.0.borrow_mut().not_ready.push('A');
+    dos.0.borrow_mut().keys = vec![Key::Pressed('x'), Key::Pressed('r'), Key::Pressed('f')];
+    let mut d = interpreter(&dos, Options { dialect: Dialect::Command, ..Options::default() });
+    d.run_line("A:");
+    d.run_line("Q:");
+    assert_eq!(
+        dos.stderr(),
+        "\nNot ready reading drive A\nAbort, Retry, Fail?X\n\nNot ready reading drive A\nAbort, Retry, Fail?R\n\
+         \nNot ready reading drive A\nAbort, Retry, Fail?F\nInvalid drive specification\n"
+    );
 }
 
 #[test]

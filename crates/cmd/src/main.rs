@@ -3,9 +3,11 @@
 
 mod drives;
 mod keys;
+mod media;
 mod os_host;
 mod os_version;
 mod processes;
+mod volumes;
 
 use std::path::Path;
 
@@ -107,8 +109,9 @@ fn run() -> i32 {
     }
 
     let home = if cfg!(windows) { None } else { std::env::var_os("HOME").map(std::path::PathBuf::from) };
-    let media = if cfg!(windows) { Default::default() } else { drives::detect_media() };
-    let drives = DriveMap::new(home.as_deref(), &media, std::env::var("CMD_DRIVES").ok().as_deref());
+    let media = if cfg!(windows) { Default::default() } else { media::detect_media() };
+    let drives =
+        DriveMap::new(home.as_deref(), &media, std::env::var("CMD_DRIVES").ok().as_deref(), Box::new(media::System));
     let cwd = std::env::current_dir().map(|p| drives.to_windows(&p)).unwrap_or_else(|_| "Z:\\".into());
     let env = initial_environment(&drives);
     let host = OsHost::new(drives);

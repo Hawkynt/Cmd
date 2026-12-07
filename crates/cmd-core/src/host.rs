@@ -26,6 +26,65 @@ pub struct DirEntry {
     pub info: FileInfo,
 }
 
+/// Whether a drive can be used right now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DriveState {
+    /// Its root can be read.
+    Ready,
+    /// The drive exists, but holds no medium the host can reach (empty, unmounted, no permission).
+    NotReady,
+    /// No such drive.
+    Missing,
+}
+
+/// What stands behind a drive letter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DriveKind {
+    /// A directory of the host (`C:` home, `Z:` root, a `CMD_DRIVES` entry).
+    Fixed,
+    /// A floppy or portable disk.
+    Removable,
+    /// An optical disc.
+    Optical,
+    /// A disk image file.
+    Image,
+    /// A letter `SUBST` made.
+    Substituted,
+}
+
+/// One drive letter.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DriveInfo {
+    pub letter: char,
+    pub kind: DriveKind,
+    pub state: DriveState,
+}
+
+/// The file system behind a drive (`VOL`, `LABEL`, `TREE`, `DIR`, `FORMAT`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct VolumeInfo {
+    pub label: Option<String>,
+    /// Shown as `XXXX-XXXX`.
+    pub serial: u32,
+    /// `FAT32`, `exFAT`, `NTFS`, `ext4`, …
+    pub file_system: String,
+    /// Bytes.
+    pub total: u64,
+    /// Bytes available to the user.
+    pub free: u64,
+    /// Bytes per allocation unit.
+    pub cluster: u64,
+}
+
+/// A mounted or mountable file system, as `MOUNTVOL` lists it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Volume {
+    /// `\\?\Volume{guid}\`.
+    pub name: String,
+    /// Windows paths with a trailing backslash; empty when not mounted.
+    pub mount_points: Vec<String>,
+}
+
 /// The operating system the host runs on, as `VER` names it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OsVersion {
@@ -221,6 +280,56 @@ pub trait Host {
 
     fn now(&self) -> LocalTime;
     fn random(&mut self) -> u32;
+    /// The state of a drive; a medium that is not mounted may get mounted to answer (`X:`, `CD`).
+    fn drive_state(&mut self, drive: char) -> DriveState {
+        match self.metadata(&format!("{drive}:\\")) {
+            Some(m) if m.is_dir => DriveState::Ready,
+            _ => DriveState::Missing,
+        }
+    }
+    /// Every drive letter, in letter order.
+    fn drives(&self) -> Vec<DriveInfo> {
+        Vec::new()
+    }
+    /// `SUBST X: dir` (`Some`) or `SUBST X: /D` (`None`). `AlreadyExists`: the letter is taken;
+    /// `NotFound`: the directory is missing, or the letter is not substituted.
+    fn substitute(&mut self, _drive: char, _target: Option<&str>) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+    /// The letters `SUBST` made, with their directories.
+    fn substitutions(&self) -> Vec<(char, String)> {
+        Vec::new()
+    }
+    /// `JOIN X: dir` (`Some`) or `JOIN X: /D` (`None`). `DirectoryNotEmpty`, `NotFound` (no such
+    /// drive or join), `InvalidInput` (a drive that cannot be joined).
+    fn join(&mut self, _drive: char, _dir: Option<&str>) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+    /// The joined drives, with the directories they appear as.
+    fn joins(&self) -> Vec<(char, String)> {
+        Vec::new()
+    }
+    /// The file system behind a drive.
+    fn volume(&mut self, _drive: char) -> Option<VolumeInfo> {
+        None
+    }
+    /// Sets (or with an empty name removes) a drive's volume label.
+    fn set_label(&mut self, _drive: char, _label: &str) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+    /// The file systems the host knows, mounted or not.
+    fn volumes(&mut self) -> Vec<Volume> {
+        Vec::new()
+    }
+    /// `MOUNTVOL X: /D` (remove the letter) or `/P` (also unmount).
+    fn remove_drive(&mut self, _drive: char, _unmount: bool) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+    /// `MOUNTVOL X: \\?\Volume{…}\`: gives a volume a letter, mounting it when needed.
+    fn assign_volume(&mut self, _drive: char, _volume: &str) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
     /// The operating system (`VER`, `$V`).
     fn os_version(&self) -> OsVersion {
         OsVersion { name: "Microsoft Windows".into(), version: "10.0.19045".into() }
