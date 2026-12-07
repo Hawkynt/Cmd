@@ -59,7 +59,8 @@ fn check(tag: &str, run: impl Fn(&Path, &str) -> Option<(String, i32)>, skip: im
         let Some((out, code)) = run(&dir, &case) else { return };
         ran += 1;
         let (want_out, want_code) = expected(&case);
-        let out = out.replace("\r\n", "\n");
+        // A line ends in LF, CR LF or, from some Windows tools (reg.exe), CR CR LF.
+        let out = out.replace("\r\r\n", "\n").replace("\r\n", "\n");
         // Unix keeps only the low 8 bits of an exit status (9009 arrives as 49); Windows keeps all.
         if out != want_out || code & 0xff != want_code & 0xff {
             failures.push(format!(
@@ -88,6 +89,12 @@ fn diff(want: &str, got: &str) -> String {
             ));
         }
     }
+    // Lines can agree while the texts do not: a stray CR before a line end, a missing last line end.
+    if out.is_empty() && want != got {
+        let at = want.bytes().zip(got.bytes()).take_while(|(a, b)| a == b).count();
+        let near = |s: &str| s.get(at.saturating_sub(20)..(at + 20).min(s.len())).unwrap_or("").to_string();
+        out.push_str(&format!("  byte {at}: expected …{:?}…, got …{:?}…\n", near(want), near(got)));
+    }
     out
 }
 
@@ -96,7 +103,14 @@ fn corpus_matches_the_recorded_cmd_behaviour() {
     check(
         "corpus",
         |dir, case| {
-            let output = Command::new(env!("CARGO_BIN_EXE_cmd")).arg(case).current_dir(dir).output().expect("run cmd");
+            // The registry and the clipboard stay in the sandbox.
+            let output = Command::new(env!("CARGO_BIN_EXE_cmd"))
+                .arg(case)
+                .current_dir(dir)
+                .env("CMD_REGISTRY", dir.join("registry.reg"))
+                .env("CMD_CLIPBOARD", dir.join("clipboard.txt"))
+                .output()
+                .expect("run cmd");
             Some((String::from_utf8_lossy(&output.stdout).into_owned(), output.status.code().unwrap_or(-1)))
         },
         |_| false,

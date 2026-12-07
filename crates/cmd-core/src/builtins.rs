@@ -206,7 +206,14 @@ impl<H: Host> Interpreter<H> {
             "MKLINK" => self.cmd_mklink(rest, io),
             "PROMPT" => {
                 let p = rest.trim_start_matches(is_delim);
-                self.env.set("PROMPT", if p.is_empty() { "$P$G" } else { p });
+                // COMMAND.COM drops the variable (its prompt is then the drive and `>`).
+                match (p.is_empty(), self.dialect) {
+                    (true, Dialect::Command) => {
+                        self.env.remove("PROMPT");
+                    }
+                    (true, Dialect::Cmd) => self.env.set("PROMPT", "$P$G"),
+                    (false, _) => self.env.set("PROMPT", p),
+                }
                 self.ok()
             }
             "PAUSE" => {
@@ -336,6 +343,12 @@ impl<H: Host> Interpreter<H> {
                 self.env.set(&name, &value);
                 self.ok()
             }
+            // COMMAND.COM's SET shows only all variables; a name without `=` is a syntax error
+            // (recorded from MS-DOS 6.22).
+            None if dos && !body.trim().is_empty() => {
+                self.errln(io, "Syntax error");
+                Flow::Next
+            }
             None => {
                 let name = body.trim_end().to_string();
                 let lines: Vec<String> = self.env.with_prefix(&name).map(|(k, v)| format!("{k}={v}")).collect();
@@ -409,8 +422,16 @@ impl<H: Host> Interpreter<H> {
                 ),
             );
         }
-        // A CALLed command starts from ERRORLEVEL 0.
-        self.errorlevel = 0;
+        // A CALLed batch file sees the caller's ERRORLEVEL (cmd.exe and MS-DOS 6.22); any other command
+        // CALLed in cmd starts from 0, so `call echo` leaves 0 behind (recorded from cmd.exe).
+        let batch = !is_builtin(&name, ext)
+            && self.resolve(&crate::interp::strip_quotes(&name)).is_some_and(|p| {
+                let ext = crate::winpath::split_ext(crate::winpath::file_name(&p)).1.to_ascii_lowercase();
+                ext == ".bat" || ext == ".cmd"
+            });
+        if self.dialect == Dialect::Cmd && !batch {
+            self.errorlevel = 0;
+        }
         self.run_command(&name, &args, io, true)
     }
 

@@ -1,0 +1,26 @@
+
+"a.txt" "a" "txt" FALSE 3
+el 0
+
+".\a.txt"
+".\sub\c.txt"
+
+dir "sub"
+
+A "quoted" "a.txt"
+
+"a.txt"
+ERROR: Files of type "*.none" not found. 
+el 1
+ERROR: The specified directory does not exist.
+el 1
+ERROR: No files found with the specified search criteria.
+el 1
+
+past "a.txt"
+el 0
+
+el 0
+ERROR: Invalid argument/option - '/x'.
+Type "FORFILES /?" for usage.
+el 1

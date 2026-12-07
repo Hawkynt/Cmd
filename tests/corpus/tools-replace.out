@@ -1,0 +1,24 @@
+Replacing R:\dst\a.txt
+el 0
+new
+Adding R:\dst\b.txt
+el 0
+a.txt
+b.txt
+sub
+Replacing R:\dst\a.txt
+Replacing R:\dst\sub\a.txt
+el 0
+el 0
+Path not found - R:\nodir
+No files replaced
+el 3
+Invalid parameter combination
+No files added
+el 11
+Invalid switch - /x
+No files replaced
+el 11
+Source path required
+No files replaced
+el 11

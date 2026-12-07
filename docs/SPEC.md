@@ -237,7 +237,8 @@ Keywords are matched case-insensitively and only as whole words. The tree types 
 
 Programs set ERRORLEVEL to their exit code. Built-ins set it to 1 on failure. On success `MD`,
 `CD`, `TYPE`, `COPY`, `DEL`, `REN`, `MOVE`, `RD`, `DIR`, `VOL`, `CHCP`, `MKLINK`, `DATE`, `TIME`,
-`SETLOCAL`, `PUSHD`, `POPD`, `VERIFY`, `VER` and `CALL command` reset it to 0, while `ECHO`, `IF`,
+`SETLOCAL`, `PUSHD`, `POPD`, `VERIFY`, `VER` and `CALL command` reset it to 0 (after the command:
+what CALL runs still sees the caller's ERRORLEVEL, recorded from cmd.exe and MS-DOS 6.22), while `ECHO`, `IF`,
 `FOR`, `SHIFT`, `GOTO`, `TITLE`, `CLS`, `COLOR`, `BREAK`, `REM`, `PATH`, `PROMPT`, `SET`, `SET /A`,
 `SET /P`, `ENDLOCAL`, `ASSOC` and `CALL :label` leave it alone (recorded from cmd.exe); `EXIT /B n` sets it. `SET /A` errors set the message's id
 (*Divide by zero error.* 1073750993 and so on). An unknown command sets 9009; a missing `GOTO` label
@@ -255,12 +256,14 @@ then every `PATH` entry. In each place: the name itself when it has an extension
 with each `PATHEXT` extension, then (non-Windows) a native executable without extension, then for a
 missing `name.exe` or `name.com` a native `name`. `.bat`/`.cmd` run in this interpreter. Programs
 get their arguments split by the Microsoft C runtime rules; on Windows the raw command line is
-passed instead.
+passed instead, and so it is to this interpreter itself on any host (`cmd /c echo "a"` keeps its
+quotes; §8).
 
 An applet (§7) runs unless the lookup found a Windows program (`.exe`, `.com`, `.bat`, `.cmd`) of
 that name — so on Windows the real `fc.exe` wins — except under COMMAND, where the DOS applet always
 wins (Windows' `choice.exe` does not take `/T:c,nn`). `cmd`/`command` not on `PATH` is this
-interpreter (`COMSPEC`).
+interpreter (`COMSPEC`). A tool named by a path that does not exist (`C:\DOS\SMARTDRV.EXE` in an
+`AUTOEXEC.BAT`, `%SystemRoot%\System32\xcopy.exe`) is the applet of that file name.
 
 ## 6. Commands
 
@@ -280,7 +283,8 @@ interpreter (`COMSPEC`).
 | `MOVE`, `REN`/`RENAME` | ✅ | Wildcard renames (`*.txt *.bak`). |
 | `TYPE` | ✅ | |
 | `DIR` | ⚠️ | `/B`, `/S`, `/A[:D|-D]`; the long format has no free-space line. `/O`, `/W`, `/P` ignored. |
-| `PATH`, `PROMPT`, `TITLE`, `VER`, `VOL`, `CHCP`, `VERIFY`, `BREAK`, `CLS`, `COLOR`, `PAUSE` | ✅ | `VER` names the host's operating system in cmd's shape, `<system> [Version <version>]` (COMMAND: `<system> Version <version>`): `Arch Linux [Version 7.3.7-arch1]`, `macOS 15.1 [Version 24.1.0]`, on Windows its own `ver`. `COLOR` is accepted and ignored; `CHCP` reports 65001. |
+| `PROMPT` | ✅ | cmd: `$P $G $L $B $Q $S $_ $$ $N $D $T $V $E $H $A $C $F $+ $M`; `$E` is ESC, so ANSI sequences colour the prompt. `$H` erases with BS SPACE BS; an unknown code ends the prompt (`a$xb` shows `a`). COMMAND knows MS-DOS 6.22's `$Q $$ $T $D $P $V $N $G $L $B $_ $E $H` only and shows nothing for any other code. A bare `PROMPT` restores `$P$G` (COMMAND: removes the variable, and the prompt is the drive and `>`). With ECHO ON a batch file shows the prompt before each command. Recorded from cmd.exe and MS-DOS 6.22. |
+| `PATH`, `TITLE`, `VER`, `VOL`, `CHCP`, `VERIFY`, `BREAK`, `CLS`, `COLOR`, `PAUSE` | ✅ | `VER` names the host's operating system in cmd's shape, `<system> [Version <version>]` (COMMAND: `<system> Version <version>`): `Arch Linux [Version 7.3.7-arch1]`, `macOS 15.1 [Version 24.1.0]`, on Windows its own `ver`. `COLOR` is accepted and ignored; `CHCP` reports 65001. |
 | `DATE`, `TIME` | ⚠️ | `/T` and display only; the clock is never set. US format. |
 | `START` | ⚠️ | Runs the program without waiting (`/WAIT` waits); no new window. |
 | `ASSOC`, `FTYPE` | ⚠️ | List all, show one, set (`.ext=type`, `type=command`), delete (`.ext=`). Seeded with cmd's own types (`.bat=batfile`, `batfile="%1" %*`, …). ⚠️ There is no registry: changes last for the session and do not make a file runnable by name. An unknown extension reports *File association not found for extension .x* (ERRORLEVEL 1), an unknown type *File type 'x' not found or no open command associated with it.* (ERRORLEVEL 2). |
@@ -298,9 +302,10 @@ On Windows these are separate programs; batch files call them by name. On Unix t
 missing or different programs (`find`, `sort`, `timeout`, `hostname`), so when called by their
 Windows name (with or without `.exe`/`.com`) the applet runs, unless a real
 `.exe`/`.com`/`.bat`/`.cmd` of that name is found. Some exist in one dialect only, as on the real
-systems: **COMMAND only** `MEM`, `JOIN`, `DELTREE`; **cmd only** `MOUNTVOL`, `NETSTAT`, `NSLOOKUP`,
-`IPCONFIG`, `HOSTNAME`, `WHOAMI`, `TASKKILL`, `ROBOCOPY`, `TASKLIST`, `WHERE`, `TIMEOUT`,
-`FINDSTR`, `PING`. In the
+systems: **COMMAND only** `MEM`, `JOIN`, `DELTREE`, `SHARE`, `NLSFUNC`, `KEYB`, `APPEND`,
+`SMARTDRV`, `MSCDEX`; **cmd only** `MOUNTVOL`, `NETSTAT`, `NSLOOKUP`, `IPCONFIG`, `HOSTNAME`,
+`WHOAMI`, `TASKKILL`, `ROBOCOPY`, `TASKLIST`, `WHERE`, `TIMEOUT`, `FINDSTR`, `PING`, `FORFILES`,
+`CLIP`, `SETX`, `REG`, `CERTUTIL`. In the
 other dialect the name falls through to program lookup like any unknown command.
 
 | Applet | Status | Notes |
@@ -333,6 +338,19 @@ other dialect the name falls through to program lookup like any unknown command.
 | `FORMAT` | ⚠️ | `FORMAT X: [/FS:name] [/V:label] [/Q] [/F:size] [/A:size] [/Y]`. Only a removable medium (A:, B:) or a disk image drive can be formatted: anything else reports *Cannot format a drive that is not a removable medium or a disk image.* (ERRORLEVEL 4). It asks *Insert new disk for drive X:* / *and press ENTER when ready...* (COMMAND: *Insert new diskette*), unmounts the medium, writes zeros unless `/Q` (*N percent completed.*), makes the file system - `/FS:` takes every file system the host has an `mkfs.*` tool for: `FAT` (FAT12/16, `mkfs.fat`), `FAT32` (`mkfs.fat -F 32`), `EXFAT`, `NTFS`, and any other by its tool's name (`EXT4`, `BTRFS`, `XFS`, `F2FS`, …), with the label and force switches each tool takes; an unknown name reports *The X file system is not supported.*; without `/FS:` a floppy gets FAT, up to 32 GB FAT32, above that exFAT - asks for the label unless `/V:`, remounts it and prints cmd.exe's summary (*Format complete.*, total and available space, bytes per allocation unit, allocation units, bits per FAT entry, *Volume Serial Number is*) read back from the new boot sector; COMMAND prints MS-DOS 6.22's and asks *Format another (Y/N)?*. The serial comes from the date and time, as DOS made it. `/F:` (160, 180, 320, 360, 720, 1.2, 1.44, 2.88) creates or resizes a floppy image. A device we may not write is formatted through udisks (polkit) instead; failing both: *Access is denied.* ERRORLEVEL 0 done, 4 failed, 5 the user answered N. ⚠️ No bad-sector scan. |
 | `SYS` | ⚠️ | `SYS [source] X:` makes a removable medium or disk image bootable with the host's `syslinux` (the medium is unmounted for it and remounted), then copies the system files from `source` or `CMD_SYS_SOURCE` to its root and prints *System transferred*. No `syslinux`: *SYS: syslinux is not installed.*; any other failure *SYS: x*; ERRORLEVEL 1. |
 | `PING` | ⚠️ | `-n count`, `-w ms`, `-l size`, `-4`, `-6`. Loopback targets (`127.x.x.x`, `::1`, `localhost`, the computer name) are answered in-process in cmd.exe's format with one second between echoes, so `ping -n 6 127.0.0.1 >nul` waits five seconds as on Windows. Any other target goes to the system `ping` as `-c count -s size [-4] [-6]`; its output is passed through and its exit code (0 when a reply came) kept. ⚠️ `-w` only applies to loopback targets. |
+| `FORFILES` | ✅ | cmd only. `/P path` (default `.`), `/M mask` (default `*`, folders too), `/S`, `/C command` (default `cmd /c echo @file`), `/D [+|-]{MM/dd/yyyy|days}` (`+`: modified on or after, `-`: on or before; days count from today). Runs the command as a program in the folder of each match, in name order (`/S`: a folder's matches, then its subfolders'), after one empty line. `@file @fname @ext @path @relpath` are quoted, `@isdir` is `TRUE`/`FALSE`, `@fsize` bytes, `@fdate`/`@ftime` US formats; `0xHH` is that character. ERRORLEVEL 0 whatever the commands return. Errors (stderr, ERRORLEVEL 1): *ERROR: Files of type "mask" not found. * (trailing blank), *ERROR: The specified directory does not exist.*, *ERROR: No files found with the specified search criteria.*, *ERROR: Invalid argument/option - 'x'.* + *Type "FORFILES /?" for usage.* ⚠️ `/D` takes the US date order of the runner it was recorded on. |
+| `CLIP` | ✅ | cmd only. Puts its input on the clipboard (§8). Always ERRORLEVEL 0. |
+| `REG` | ⚠️ | cmd only. `QUERY key [/v name | /ve] [/s]`, `ADD key [/v name | /ve] [/t type] [/s sep] [/d data] [/f]`, `DELETE key [/v name | /ve | /va] [/f]` on the registry of §8; keys `HKCR HKCU HKLM HKU HKCC` short or long. QUERY prints an empty line, then the key's full name and its values as `    name    TYPE    data` (`(Default)` for the default value, numbers as `0x2a`, bytes as hex) and an empty line when it has values, then its subkeys' full names (`/s`: every key below with its values); `/v` shows the one value framed by empty lines — and prints both empty lines when the value is missing. Values keep their creation order. ADD without `/v` gives the key an empty default value; success prints *The operation completed successfully.* A missing key or value: *ERROR: The system was unable to find the specified registry key or value.* (stderr, ERRORLEVEL 1); an unknown operation *ERROR: Invalid Argument/Option - 'x'.* + *Type "REG /?" for usage.* ⚠️ Without `/f` ADD and DELETE ask *(Yes/No)?* in texts not yet recorded; `COPY SAVE LOAD UNLOAD EXPORT IMPORT COMPARE FLAGS` are not supported. |
+| `SETX` | ✅ | cmd only. `SETX name value [/M]` saves the variable in `HKCU\Environment` (`/M`: `HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment`), `REG_EXPAND_SZ` when the value holds `%`, and prints an empty line and *SUCCESS: Specified value was saved.*; the running session keeps its own value, later sessions start with it (§8). Wrong arguments: *ERROR: Invalid syntax.* + *Type "SETX /?" for usage.* (ERRORLEVEL 1). ⚠️ `/K`, `/F` are not supported. |
+| `CERTUTIL` | ⚠️ | cmd only. `[-f] -hashfile file [MD5|SHA1|SHA256|SHA384|SHA512]` (default SHA1) prints *SHA1 hash of file:*, the lower-case hex digest and *CertUtil: -hashfile command completed successfully.*; `-encode in out` writes Base64 in 64-character lines between `-----BEGIN CERTIFICATE-----` and `-----END CERTIFICATE-----` (CRLF), `-decode in out` reverses it, both printing *Input Length = n* and *Output Length = n*; `-f` overwrites. Failures print *CertUtil: -verb command FAILED: 0x80070002 (WIN32: 2 ERROR_FILE_NOT_FOUND)* and *CertUtil: The system cannot find the file specified.* with the HRESULT as ERRORLEVEL (-2147024894; an existing output -2147024816 after *EncodeToFile returned The file exists. …*; an unknown algorithm -805305819, *STATUS_NOT_FOUND*). ⚠️ The texts for bad Base64 and missing arguments are not recorded; `MD2`/`MD4` and every other verb are not supported. |
+| `MODE` | ⚠️ | cmd: `MODE CON[:]` shows *Status for device CON:* with lines, columns, keyboard rate and delay and code page; `COLS= LINES=` resize the terminal (§8), `RATE= DELAY=` are accepted; anything else prints *Invalid parameter - x* (ERRORLEVEL -1). ⚠️ The status layout is not recorded yet. COMMAND, as MS-DOS 6.22 with ANSI.SYS: `MODE CON` shows *Columns=* and *Lines=* (ERRORLEVEL 1, *Code page operation not supported on this device*); `COLS=` takes 40 or 80 and `LINES=` 25, 43 or 50, other values are an *Invalid parameter*; `CO80`, `BW80`, `80`, `CO40`, `BW40`, `40` set the width and 25 lines; `MONO` is *Function not supported on this computer*; `CP SELECT=` a *Device error during select*; `LPTn` is *not rerouted*; there are no serial ports (`COMn`: *Illegal device name*); `MODE` alone lists LPT1–3 and CON. |
+| `DOSKEY` | ✅ | `name=text` defines a macro (`name=` removes it), `/MACROS` lists `name=text`, cmd's `/MACROS:ALL` lists them under `[cmd.exe]` indented, `/HISTORY` lists what was typed at the prompt (COMMAND: an empty history is one empty line); other switches are accepted. COMMAND stores the name in upper case and the letter of each `$` code in lower case. Macros apply to lines typed at the interactive prompt only, never in a batch file: `$1`–`$9`, `$*` the arguments, `$T` separates commands, `$G $L $B` are `> < |`, `$$` is `$`. |
+| `REPLACE` | ✅ | `REPLACE source [destination] [/A] [/P] [/R] [/S] [/U] [/W]` copies the source's files over those of the same name in the destination (`/S`: anywhere below it, walked in name order), or with `/A` adds those it lacks; `/U` only older ones, `/R` read-only ones too, `/P` asks, `/W` waits for a key. cmd prints *Replacing path* (*Adding path*) per file and nothing else; after an error *Invalid switch - x*, *Invalid parameter combination* (`/A` with `/S` or `/U`), *Source path required* (ERRORLEVEL 11) or *Path not found - path* (3) on stderr it prints *No files replaced* (*added*); a source matching nothing is silent, ERRORLEVEL 0. COMMAND upper-cases paths, puts an empty line before each line, ends with *n file(s) replaced* (*added*, *No files replaced*), reports *No files found - path* (ERRORLEVEL 2) and *Invalid switch - x* with two trailing blanks. |
+| `SHARE`, `NLSFUNC` | ✅ | COMMAND only. Load silently; again: *SHARE already installed* (ERRORLEVEL 255), *NLSFUNC already installed* (80), on stderr. |
+| `KEYB` | ✅ | COMMAND only. `KEYB xx[,cp[,file]]` takes MS-DOS 6.22's codes (`US FR GR IT SP UK PO SG SF DK BE NL NO LA SV SU CF BR CZ SL PL HU YU`); another is an *Invalid keyboard code specified* (ERRORLEVEL 1). Alone it reports *KEYB has not been installed* or *Current keyboard code: GR  code page: 437*, then *Active code page not available from CON device*. |
+| `APPEND` | ⚠️ | COMMAND only. The first call loads it; `APPEND path;path` sets the data path (upper-cased), `APPEND ;` clears it, alone it shows *APPEND=path* or *No Append* (stderr). `/E` after loading: *Invalid switch -  /e*. ⚠️ Programs do not yet find data files through the path. |
+| `SMARTDRV` | ✅ | COMMAND only. The first call loads the cache silently (`/X`: no write caching); every later call prints MS-DOS 6.22's *Disk Caching Status* table — `A:` and `B:`, then the hard disks — and sets ERRORLEVEL 1. `/S`, `/C`, `/R`, `/?` before loading print its help (ERRORLEVEL 1). |
+| `MSCDEX` | ✅ | COMMAND only. Without `/D:` its usage line (ERRORLEVEL 87). `/D:driver` gives each optical drive of the host as *Drive D: = Driver NAME unit n* under the *MSCDEX Version 2.23* banner (texts from `MSCDEX.EXE`'s message table); without one *Device driver not found: 'NAME'.* and *No valid CDROM device drivers selected* (ERRORLEVEL 5); again: *MSCDEX Version 2.23 already started*. |
 
 ## 8. The host on Unix
 
@@ -353,7 +371,8 @@ other dialect the name falls through to program lookup like any unknown command.
   inserted medium without asking; a disk image is attached with `udisksctl loop-setup` first. When
   that fails — an empty drive, no udisks, no permission — the drive stays *not ready*.
 - **SUBST and JOIN** change the drive map for the session only; nothing outside the interpreter sees
-  them.
+  them. (On Windows, which resolves drive letters itself, COMMAND's `SUBST` makes a system
+  substitution, as `subst.exe` does.)
 - **Case.** A path component that does not exist with its exact spelling is matched
   case-insensitively, so `CALL Lib\Helper.BAT` finds `lib/helper.bat`.
 - **Environment.** `PATH` is shown in Windows form (`Z:\usr\bin;…`) and handed back to programs in
@@ -375,7 +394,9 @@ other dialect the name falls through to program lookup like any unknown command.
 - **Version.** Linux: `PRETTY_NAME` of `/etc/os-release` (else `NAME VERSION`, else `Linux`) and the
   kernel release; macOS: `sw_vers` product name and version and the Darwin release; other Unix:
   `uname -s` and `uname -r`.
-- **Arguments.** For a native program, an argument that is an absolute path on a mapped drive is
+- **Arguments.** This interpreter, started from itself, gets its command line as written
+  (`cmd --raw-args "<line>"`): `/C`, `/K` or a script take the rest of the line verbatim, as cmd.exe
+  takes it, so quotes and backslashes survive. For a native program, an argument that is an absolute path on a mapped drive is
   translated to the host path; a relative one containing `\` is translated when it names something
   that exists. Everything else is passed unchanged.
 - **Windows programs.** A `.exe`/`.com` is started through `CMD_EXE_RUNNER` (e.g. `wine`) when that
@@ -385,6 +406,20 @@ other dialect the name falls through to program lookup like any unknown command.
   so both sides of a pipe run concurrently (§5.2).
 - **Links and processes.** `MKLINK` makes POSIX symbolic or hard links; `TASKLIST` reads `/proc`
   (Linux) or `ps` (macOS); `TASKKILL` sends SIGTERM or SIGKILL.
+- **The prompt.** Typed at a terminal, a line is edited with the Windows console's keys: ← → Home
+  End Ctrl+← Ctrl+→ move, Backspace Del erase, Insert toggles overwrite, Esc clears the line, ↑ ↓
+  PgUp PgDn walk the history (`DOSKEY /HISTORY`), F1 and F3 copy from the last command, Tab and
+  Shift+Tab complete file names in turn (quoted when they hold a blank), Ctrl+C cancels the line,
+  Ctrl+D or Ctrl+Z ends the session. Ctrl+C while a program runs stops the program, not the shell.
+  ⚠️ A batch file running at the prompt is not offered *Terminate batch job (Y/N)?*.
+- **Registry.** `REG` and `SETX` keep the registry as `.reg` text (*Windows Registry Editor Version
+  5.00*) in `CMD_REGISTRY`, else `registry.reg` in `$XDG_CONFIG_HOME/cmd` (`~/.config/cmd`). A new
+  session starts with the variables saved in `HKCU\Environment` that its environment lacks
+  (`%VAR%` in a `REG_EXPAND_SZ` resolved), as a new process on Windows gets them.
+- **Console.** `MODE CON COLS= LINES=` asks the terminal to resize (`CSI 8 ; lines ; columns t`);
+  `MODE CON` reports the terminal's size, 80 × 25 when there is none. `CLIP` writes to the file
+  `CMD_CLIPBOARD` names when set, else uses `pbcopy` (macOS), `wl-copy` (Wayland), `xclip` or `xsel`
+  (X11), and failing those the terminal's clipboard escape (OSC 52) on `/dev/tty`.
 - **Startup files.** `command /p` (and `cmd /p`) emulates booting MS-DOS 6: it reads `CONFIG.SYS` from
   `C:\` (or `CMD_CONFIG`). With a `[MENU]` block it shows *Startup Menu*, numbered `MENUITEM=block[,text]`
   entries and `SUBMENU=block[,text]` entries (which open that block's own menu), *Enter a choice:*
@@ -416,7 +451,9 @@ it on a Wine older than that.
 
 `tests/corpus-command/name.bat` is the COMMAND.COM corpus: each case runs as `TEST.BAT` (so `%0`
 agrees) under `command /c TEST.BAT` beside the `_*.bat` helpers, and stdout must equal `name.out`,
-**recorded from MS-DOS 6.22**. Its oracle boots MS-DOS in QEMU: with `CMD_DOS_IMAGE` naming a raw
+**recorded from MS-DOS 6.22** with ANSI.SYS loaded (the oracle adds it to `CONFIG.SYS`). In both
+corpora carriage returns before a line feed are ignored: some tools end lines with CR CR LF
+(MSCDEX; reg.exe for some messages). Its oracle boots MS-DOS in QEMU: with `CMD_DOS_IMAGE` naming a raw
 hard-disk image with MS-DOS installed (not shipped — it is Microsoft's software; MS-DOS 6.22's
 Virtual PC disk converted with `qemu-img convert -O raw`) and `CMD_QEMU` or `qemu-system-i386` on the
 path, `cargo test -- --ignored` copies each case in with mtools, lets `AUTOEXEC.BAT` run it and reads
@@ -437,14 +474,21 @@ Following the sourcing ladder of `AGENTS.md`:
    **Microsoft's MS-DOS 4.0 source** (`github.com/microsoft/MS-DOS`, MIT, compatible): COMMAND.COM's
    `GOTO` label search (`TBATCH2.ASM`) and its message texts (`COMMAND.SKL`) give the COMMAND
    dialect's rules of §1; no code was taken over (it is 8086 assembly).
-   **MS-DOS 6.22 itself**, booted in QEMU, is the ground truth for the COMMAND dialect (§9).
+   **MS-DOS 6.22 itself**, booted in QEMU, is the ground truth for the COMMAND dialect (§9),
+   tools included (`MODE`, `REPLACE`, `DOSKEY`, `KEYB`, `SMARTDRV`, …); `MSCDEX`'s success texts come
+   from the message table in its `MSCDEX.EXE` 2.23, as no CD-ROM driver could be loaded there.
+   Howard Hinnant's `days_from_civil` (public domain) counts days for `FORFILES /D`.
    **Windows' own cmd.exe** is the ground truth: CI runs the whole corpus under it on
    `windows-latest` and keeps what it printed (§9).
 2. ReactOS and FreeDOS command interpreters (GPL): not consulted.
 3. Microsoft's command reference (`learn.microsoft.com/windows-server/administration/windows-commands`)
    for the documented syntax of every command and switch; the MS-DOS 6.22 help (`HELP.COM`) and
    *MS-DOS 6 User's Guide* for `MEM`, `JOIN`, `DELTREE`, `FORMAT`, `SYS` and the `CONFIG.SYS` menu
-   directives; RFC 1035 for the DNS messages of `NSLOOKUP`; Microsoft's FAT specification
+   directives; RFC 1035 for the DNS messages of `NSLOOKUP`; RFC 1321 (MD5), FIPS 180-4 (SHA-1, SHA-2) and RFC
+   4648 (Base64) for `CERTUTIL`, written from the normative text — the RustCrypto crates (rung 1)
+   would add dependencies to `cmd-core`, which takes none — with the round constants generated from
+   their definitions and checked against the standards' test vectors; the `.reg` export format as
+   `regedit` writes it for the registry file; Microsoft's FAT specification
    (*FAT: General Overview of On-Disk Format*) for reading back the boot sector after `FORMAT`;
    proc(5), os-release(5) and the Linux sysfs ABI for the host side.
 4. The phase model of §3 follows the analysis by Dave Benham and Jan Erik ("jeb") on Stack Overflow,

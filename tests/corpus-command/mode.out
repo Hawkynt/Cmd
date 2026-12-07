@@ -1,0 +1,71 @@
+
+Status for device CON:
+----------------------
+Columns=80
+Lines=25
+
+Code page operation not supported on this device
+el 1
+el 0
+
+Status for device CON:
+----------------------
+Columns=40
+Lines=25
+
+Code page operation not supported on this device
+
+Status for device CON:
+----------------------
+Columns=80
+Lines=25
+
+Code page operation not supported on this device
+
+Invalid parameter - cols=200
+el 1
+Device error during select
+el 1
+
+Code page operation not supported on this device
+el 1
+el 0
+
+Function not supported on this computer - MONO
+el 1
+
+LPT1: not rerouted
+
+No retry on parallel printer time-out
+el 0
+
+LPT2: not rerouted
+
+Illegal device name - COM1
+el 1
+
+Invalid parameter - xyz
+el 1
+
+Status for device LPT1:
+-----------------------
+LPT1: not rerouted
+Retry=NONE
+
+Code page operation not supported on this device
+
+Status for device LPT2:
+-----------------------
+LPT2: not rerouted
+
+Status for device LPT3:
+-----------------------
+LPT3: not rerouted
+
+Status for device CON:
+----------------------
+Columns=80
+Lines=25
+
+Code page operation not supported on this device
+el 0

@@ -1,0 +1,37 @@
+SHA1 hash of h.txt:
+a9993e364706816aba3e25717850c26c9cd0d89d
+CertUtil: -hashfile command completed successfully.
+el 0
+MD5 hash of h.txt:
+900150983cd24fb0d6963f7d28e17f72
+CertUtil: -hashfile command completed successfully.
+SHA256 hash of h.txt:
+ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
+CertUtil: -hashfile command completed successfully.
+SHA512 hash of h.txt:
+ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f
+CertUtil: -hashfile command completed successfully.
+Input Length = 3
+Output Length = 62
+CertUtil: -encode command completed successfully.
+el 0
+-----BEGIN CERTIFICATE-----
+YWJj
+-----END CERTIFICATE-----
+Input Length = 62
+Output Length = 3
+CertUtil: -decode command completed successfully.
+el 0
+abc
+Input Length = 3
+EncodeToFile returned The file exists. 0x80070050 (WIN32: 80 ERROR_FILE_EXISTS)
+CertUtil: -encode command FAILED: 0x80070050 (WIN32: 80 ERROR_FILE_EXISTS)
+CertUtil: The file exists.
+el -2147024816
+el 0
+CertUtil: -hashfile command FAILED: 0x80070002 (WIN32: 2 ERROR_FILE_NOT_FOUND)
+CertUtil: The system cannot find the file specified.
+el -2147024894
+CertUtil: -hashfile command FAILED: 0xd0000225 (NT: 0xc0000225 STATUS_NOT_FOUND)
+CertUtil: The object was not found.
+el -805305819

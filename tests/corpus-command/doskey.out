@@ -1,0 +1,6 @@
+el 0
+LS=dir /b $*
+A=echo one $t echo two
+A=echo one $t echo two
+
+el 0

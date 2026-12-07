@@ -73,12 +73,43 @@ pub struct OsHost {
     next_child: ChildId,
     /// The medium `FORMAT` is working on.
     formatting: Option<crate::formatting::Target>,
+    /// The interactive prompt's line editor and history.
+    #[cfg(unix)]
+    editor: crate::lineedit::Editor,
 }
 
 impl OsHost {
     pub fn new(drives: DriveMap) -> Self {
         let seed = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(1);
-        Self { drives, rng: seed | 1, children: HashMap::new(), next_child: 1, formatting: None }
+        Self {
+            drives,
+            rng: seed | 1,
+            children: HashMap::new(),
+            next_child: 1,
+            formatting: None,
+            #[cfg(unix)]
+            editor: Default::default(),
+        }
+    }
+
+    #[cfg(unix)]
+    /// The names a word at the prompt can become: entries of its folder (relative to `cwd`) whose
+    /// names start with its last part, case-insensitively, in name order, with the folder part kept.
+    fn completions(&self, cwd: &str, word: &str) -> Vec<String> {
+        let cut = word.rfind(['\\', '/', ':']).map_or(0, |i| i + 1);
+        let (dir, prefix) = word.split_at(cut);
+        let folder =
+            if dir.is_empty() { cwd.to_string() } else { cmd_core::winpath::absolutize(cwd, |_| cwd.to_string(), dir) };
+        let Ok(host) = self.host_path(&folder) else { return Vec::new() };
+        let Ok(entries) = fs::read_dir(host) else { return Vec::new() };
+        let lower = prefix.to_lowercase();
+        let mut names: Vec<String> = entries
+            .filter_map(Result::ok)
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.to_lowercase().starts_with(&lower))
+            .collect();
+        names.sort_by_key(|n| n.to_lowercase());
+        names.into_iter().map(|n| format!("{dir}{n}")).collect()
     }
 
     fn host_path(&self, win: &str) -> io::Result<PathBuf> {
@@ -209,6 +240,23 @@ impl Host for OsHost {
             Ok(0) | Err(_) => None,
             Ok(_) => Some(line.trim_end_matches(['\r', '\n']).to_string()),
         }
+    }
+
+    fn console_edit_line(&mut self, cwd: &str) -> Option<String> {
+        #[cfg(unix)]
+        if io::stdin().is_terminal() && io::stdout().is_terminal() {
+            let mut editor = std::mem::take(&mut self.editor);
+            let line = crate::lineedit::read_line(&mut editor, &|word| self.completions(cwd, word));
+            self.editor = editor;
+            return line;
+        }
+        let _ = cwd;
+        self.console_read_line()
+    }
+
+    #[cfg(unix)]
+    fn console_history(&self) -> Vec<String> {
+        self.editor.history.clone()
     }
 
     fn console_clear(&mut self) {
@@ -361,6 +409,30 @@ impl Host for OsHost {
         (self.rng >> 16) as u32
     }
 
+    fn console_size(&self) -> Option<(u16, u16)> {
+        crate::console::size()
+    }
+
+    fn console_resize(&mut self, columns: u16, lines: u16) -> bool {
+        crate::console::resize(columns, lines)
+    }
+
+    fn set_clipboard(&mut self, text: &str) -> bool {
+        crate::console::set_clipboard(text)
+    }
+
+    fn registry_load(&self) -> Option<String> {
+        fs::read_to_string(registry_file()?).ok()
+    }
+
+    fn registry_save(&mut self, text: &str) -> io::Result<()> {
+        let file = registry_file().ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
+        if let Some(dir) = file.parent() {
+            fs::create_dir_all(dir)?;
+        }
+        fs::write(file, text)
+    }
+
     fn os_version(&self) -> cmd_core::host::OsVersion {
         crate::os_version::current()
     }
@@ -466,6 +538,17 @@ impl Host for OsHost {
     }
 
     fn substitute(&mut self, drive: char, target: Option<&str>) -> io::Result<()> {
+        // Windows resolves drive letters itself: a substitution there is the system's, as
+        // `subst.exe` makes it.
+        if cfg!(windows) {
+            let letter = format!("{drive}:");
+            let args: Vec<&str> = match target {
+                Some(win) => vec![&letter, win],
+                None => vec![&letter, "/D"],
+            };
+            let status = Command::new("subst").args(&args).stdout(Stdio::null()).stderr(Stdio::null()).status()?;
+            return if status.success() { Ok(()) } else { Err(io::ErrorKind::AlreadyExists.into()) };
+        }
         match target {
             Some(win) => {
                 let dir = self.host_path(win)?;
@@ -480,6 +563,17 @@ impl Host for OsHost {
     }
 
     fn substitutions(&self) -> Vec<(char, String)> {
+        // `subst.exe` lists `R:\: => C:\dir`.
+        if cfg!(windows) {
+            let Ok(out) = Command::new("subst").output() else { return Vec::new() };
+            return String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .filter_map(|l| {
+                    let (from, to) = l.split_once(" => ")?;
+                    Some((from.chars().next()?.to_ascii_uppercase(), to.trim().to_string()))
+                })
+                .collect();
+        }
         let joins = self.drives.substitutions();
         joins.into_iter().map(|(l, p)| (l, self.drives.to_windows(&p))).collect()
     }
@@ -600,6 +694,30 @@ impl Host for OsHost {
     }
 }
 
+/// True when `program` is this very executable.
+#[cfg(not(windows))]
+fn is_this_interpreter(program: &Path) -> bool {
+    let canonical = |p: &Path| fs::canonicalize(p).ok();
+    let me = std::env::current_exe().ok().and_then(|p| canonical(&p));
+    me.is_some() && canonical(program) == me
+}
+
+/// Where the registry is kept: `CMD_REGISTRY`, else `registry.reg` in the user's configuration
+/// folder (`$XDG_CONFIG_HOME/cmd`, `~/.config/cmd`; `%APPDATA%\cmd` on Windows).
+pub fn registry_file() -> Option<PathBuf> {
+    if let Some(file) = std::env::var_os("CMD_REGISTRY") {
+        return Some(PathBuf::from(file));
+    }
+    let config = if cfg!(windows) {
+        std::env::var_os("APPDATA").map(PathBuf::from)
+    } else {
+        std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+    };
+    config.map(|c| c.join("cmd").join("registry.reg"))
+}
+
 impl OsHost {
     /// Starts a program; [`OsHost::finish`] waits for it.
     fn start(&mut self, request: SpawnRequest) -> io::Result<Running> {
@@ -623,8 +741,14 @@ impl OsHost {
             use std::os::windows::process::CommandExt;
             cmd.raw_arg(request.raw_args.trim_start());
         }
+        // This interpreter gets its command line as written, as cmd.exe does; other programs get it
+        // split, with Windows paths turned into host paths.
         #[cfg(not(windows))]
-        cmd.args(request.args.iter().map(|a| self.translate_arg(a, &cwd)));
+        if is_this_interpreter(&program) {
+            cmd.arg(crate::RAW_ARGS).arg(request.raw_args.trim_start());
+        } else {
+            cmd.args(request.args.iter().map(|a| self.translate_arg(a, &cwd)));
+        }
         cmd.current_dir(&cwd);
         cmd.env_clear();
         for (k, v) in &request.env {
