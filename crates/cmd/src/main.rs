@@ -2,7 +2,9 @@
 //! directly. Started as `command` (or `command.com`) it behaves like COMMAND.COM.
 
 mod drives;
+mod keys;
 mod os_host;
+mod processes;
 
 use std::path::Path;
 

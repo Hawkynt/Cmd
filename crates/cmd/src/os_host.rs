@@ -1,8 +1,9 @@
 //! The [`Host`] of a real operating system.
 
 use std::any::Any;
+use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, BufRead, IsTerminal, Read, Write};
+use std::io::{self, BufRead, BufReader, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::rc::Rc;
@@ -31,16 +32,51 @@ impl HostFile for OsFile {
     }
 }
 
+/// The reading end of a pipe.
+struct OsStream(BufReader<File>);
+
+impl Read for OsStream {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.0.read(buf)
+    }
+}
+
+impl BufRead for OsStream {
+    fn fill_buf(&mut self) -> io::Result<&[u8]> {
+        self.0.fill_buf()
+    }
+    fn consume(&mut self, amount: usize) {
+        self.0.consume(amount)
+    }
+}
+
+impl HostStream for OsStream {
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+/// An in-memory buffer a child writes into, and the thread draining the pipe into it.
+type BufferReader = (Rc<std::cell::RefCell<Vec<u8>>>, std::thread::JoinHandle<Vec<u8>>);
+
+/// A started program and the threads draining its output into in-memory buffers.
+struct Running {
+    child: std::process::Child,
+    readers: Vec<BufferReader>,
+}
+
 /// The host of the running process.
 pub struct OsHost {
     pub drives: DriveMap,
     rng: u64,
+    children: HashMap<ChildId, Running>,
+    next_child: ChildId,
 }
 
 impl OsHost {
     pub fn new(drives: DriveMap) -> Self {
         let seed = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(1);
-        Self { drives, rng: seed | 1 }
+        Self { drives, rng: seed | 1, children: HashMap::new(), next_child: 1 }
     }
 
     fn host_path(&self, win: &str) -> io::Result<PathBuf> {
@@ -80,7 +116,23 @@ impl OsHost {
                 let pos = (c.position() as usize).min(c.get_ref().len());
                 (Stdio::piped(), Some(c.get_ref()[pos..].to_vec()))
             }
+            // The child reads the pipe itself. Whatever this process already buffered from it is
+            // not handed on; a program reading a pipe is normally its only reader.
+            Source::Stream(stream) => {
+                let s = stream.borrow();
+                let os = s.as_any().downcast_ref::<OsStream>().ok_or_else(|| io::Error::other("foreign stream"))?;
+                (Stdio::from(os.0.get_ref().try_clone()?), None)
+            }
         })
+    }
+
+    /// Turns a link target as written into what the link should store: an absolute path on a
+    /// mapped drive becomes the host path, a relative one keeps its form with `/` separators.
+    fn link_target(&self, target: &str) -> io::Result<PathBuf> {
+        if cmd_core::winpath::split_drive(target).0.is_some() {
+            return self.host_path(target);
+        }
+        Ok(PathBuf::from(if cfg!(windows) { target.to_string() } else { target.replace('\\', "/") }))
     }
 }
 
@@ -204,10 +256,94 @@ impl Host for OsHost {
     }
 
     fn copy_file(&mut self, from: &str, to: &str) -> io::Result<()> {
-        fs::copy(self.host_path(from)?, self.host_path(to)?).map(|_| ())
+        // As on Windows, a copy keeps the modification time of its source.
+        let (from, to) = (self.host_path(from)?, self.host_path(to)?);
+        fs::copy(&from, &to)?;
+        if let Ok(modified) = fs::metadata(&from).and_then(|m| m.modified()) {
+            let _ = File::options().write(true).open(&to).and_then(|f| f.set_modified(modified));
+        }
+        Ok(())
     }
 
     fn spawn(&mut self, request: SpawnRequest) -> io::Result<i32> {
+        let wait = request.wait;
+        let running = self.start(request)?;
+        if !wait {
+            return Ok(0);
+        }
+        self.finish(running)
+    }
+
+    fn pipe(&mut self) -> Option<(Source, Sink)> {
+        let (reader, writer) = io::pipe().ok()?;
+        let reader = OsStream(BufReader::new(pipe_file(reader)));
+        let writer = OsFile(pipe_file(writer));
+        Some((
+            Source::Stream(Rc::new(std::cell::RefCell::new(Box::new(reader)))),
+            Sink::File(Rc::new(std::cell::RefCell::new(Box::new(writer)))),
+        ))
+    }
+
+    fn spawn_background(&mut self, request: SpawnRequest) -> io::Result<ChildId> {
+        let running = self.start(request)?;
+        let id = self.next_child;
+        self.next_child += 1;
+        self.children.insert(id, running);
+        Ok(id)
+    }
+
+    fn wait_child(&mut self, child: ChildId) -> i32 {
+        match self.children.remove(&child) {
+            Some(running) => self.finish(running).unwrap_or(1),
+            None => 0,
+        }
+    }
+
+    fn create_link(&mut self, link: &str, target: &str, kind: LinkKind) -> io::Result<()> {
+        let link = self.host_path(link)?;
+        let target = self.link_target(target)?;
+        match kind {
+            LinkKind::Hard => fs::hard_link(target, link),
+            #[cfg(unix)]
+            _ => std::os::unix::fs::symlink(target, link),
+            #[cfg(windows)]
+            LinkKind::File => std::os::windows::fs::symlink_file(target, link),
+            #[cfg(windows)]
+            LinkKind::Directory | LinkKind::Junction => std::os::windows::fs::symlink_dir(target, link),
+        }
+    }
+
+    fn processes(&mut self) -> Vec<ProcessInfo> {
+        crate::processes::list()
+    }
+
+    fn console_read_key(&mut self, timeout_ms: Option<u64>) -> Key {
+        crate::keys::read_key(timeout_ms)
+    }
+
+    fn sleep(&mut self, milliseconds: u64) {
+        std::thread::sleep(std::time::Duration::from_millis(milliseconds));
+    }
+
+    fn now(&self) -> LocalTime {
+        local_time(Local::now())
+    }
+
+    fn random(&mut self) -> u32 {
+        self.rng ^= self.rng << 13;
+        self.rng ^= self.rng >> 7;
+        self.rng ^= self.rng << 17;
+        (self.rng >> 16) as u32
+    }
+
+    fn newline(&self) -> &'static str {
+        if cfg!(windows) { "\r\n" } else { "\n" }
+    }
+}
+
+impl OsHost {
+    /// Starts a program; [`OsHost::finish`] waits for it.
+    fn start(&mut self, request: SpawnRequest) -> io::Result<Running> {
         let program = self.host_path(&request.program)?;
         let cwd = self.host_path(&request.cwd)?;
         let ext = program.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
@@ -301,9 +437,6 @@ impl Host for OsHost {
                 });
             }
         }
-        if !request.wait {
-            return Ok(0);
-        }
         let readers: Vec<_> = pipes
             .into_iter()
             .map(|(buf, mut r)| {
@@ -315,8 +448,13 @@ impl Host for OsHost {
                 (buf, handle)
             })
             .collect();
-        let status = child.wait()?;
-        for (buf, handle) in readers {
+        Ok(Running { child, readers })
+    }
+
+    /// Waits for a started program, collects what it wrote into buffers, and returns its code.
+    fn finish(&mut self, mut running: Running) -> io::Result<i32> {
+        let status = running.child.wait()?;
+        for (buf, handle) in running.readers {
             if let Ok(data) = handle.join() {
                 buf.borrow_mut().extend_from_slice(&data);
             }
@@ -330,23 +468,17 @@ impl Host for OsHost {
         }
         Ok(status.code().unwrap_or(1))
     }
-
-    fn sleep(&mut self, milliseconds: u64) {
-        std::thread::sleep(std::time::Duration::from_millis(milliseconds));
-    }
-
-    fn now(&self) -> LocalTime {
-        local_time(Local::now())
-    }
-
-    fn random(&mut self) -> u32 {
-        self.rng ^= self.rng << 13;
-        self.rng ^= self.rng >> 7;
-        self.rng ^= self.rng << 17;
-        (self.rng >> 16) as u32
-    }
-
-    fn newline(&self) -> &'static str {
-        if cfg!(windows) { "\r\n" } else { "\n" }
-    }
 }
+
+/// A pipe end as a file, so that it can be written, read and handed to a child like one.
+fn pipe_file<T>(end: T) -> File
+where
+    T: Into<PipeHandle>,
+{
+    File::from(end.into())
+}
+
+#[cfg(unix)]
+type PipeHandle = std::os::fd::OwnedFd;
+#[cfg(windows)]
+type PipeHandle = std::os::windows::io::OwnedHandle;

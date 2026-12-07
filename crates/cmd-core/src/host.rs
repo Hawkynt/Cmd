@@ -3,7 +3,7 @@
 
 use std::any::Any;
 use std::cell::RefCell;
-use std::io::{self, Write};
+use std::io::{self, BufRead, Write};
 use std::rc::Rc;
 
 /// What the interpreter needs to know about a file or directory.
@@ -26,8 +26,8 @@ pub struct DirEntry {
     pub info: FileInfo,
 }
 
-/// A broken-down local timestamp.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// A broken-down local timestamp; ordered by time (the weekday follows from the date).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct LocalTime {
     pub year: i32,
     pub month: u32,
@@ -49,6 +49,49 @@ pub trait HostFile: Write {
 /// A shared writable file.
 pub type SharedFile = Rc<RefCell<Box<dyn HostFile>>>;
 
+/// A readable stream the host opened, such as the reading end of a pipe. `as_any` lets a host
+/// recover its own type to hand the stream to a child process.
+pub trait HostStream: BufRead {
+    fn as_any(&self) -> &dyn Any;
+}
+
+/// A shared readable stream.
+pub type SharedStream = Rc<RefCell<Box<dyn HostStream>>>;
+
+/// A program started without waiting for it.
+pub type ChildId = u32;
+
+/// What `MKLINK` makes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LinkKind {
+    /// A symbolic link to a file.
+    File,
+    /// A symbolic link to a directory (`/D`).
+    Directory,
+    /// A hard link (`/H`).
+    Hard,
+    /// A junction (`/J`).
+    Junction,
+}
+
+/// One running process, as `TASKLIST` shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProcessInfo {
+    pub name: String,
+    pub pid: u32,
+    /// Resident memory in KiB.
+    pub memory_kib: u64,
+}
+
+/// The result of waiting for one key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Key {
+    Pressed(char),
+    TimedOut,
+    /// The console has no more input.
+    End,
+}
+
 /// Where a stream of output goes.
 #[derive(Clone)]
 pub enum Sink {
@@ -68,6 +111,8 @@ pub enum Source {
     File(String),
     /// Bytes produced by the left side of a pipe, with a shared read position.
     Bytes(Rc<RefCell<io::Cursor<Vec<u8>>>>),
+    /// A stream that delivers its data as it is produced: the reading end of a pipe.
+    Stream(SharedStream),
 }
 
 /// A request to run a program.
@@ -126,6 +171,41 @@ pub trait Host {
 
     /// Runs a program and returns its exit code.
     fn spawn(&mut self, request: SpawnRequest) -> io::Result<i32>;
+
+    /// An OS pipe: what is written to the sink can be read from the source as it arrives. `None`
+    /// when the host has none; pipes are then buffered (the left side runs first).
+    fn pipe(&mut self) -> Option<(Source, Sink)> {
+        None
+    }
+    /// Starts a program without waiting for it; [`Host::wait_child`] collects its exit code. Only
+    /// called on a host whose [`Host::pipe`] returns a pipe.
+    fn spawn_background(&mut self, _request: SpawnRequest) -> io::Result<ChildId> {
+        Err(io::Error::new(io::ErrorKind::Unsupported, "no background programs"))
+    }
+    /// Waits for a program started with [`Host::spawn_background`] and returns its exit code.
+    fn wait_child(&mut self, _child: ChildId) -> i32 {
+        0
+    }
+
+    /// Makes a link at `link` pointing at `target`. `target` is as written: relative to the
+    /// link's directory unless absolute.
+    fn create_link(&mut self, _link: &str, _target: &str, _kind: LinkKind) -> io::Result<()> {
+        Err(io::Error::new(io::ErrorKind::Unsupported, "links are not supported"))
+    }
+
+    /// The running processes.
+    fn processes(&mut self) -> Vec<ProcessInfo> {
+        Vec::new()
+    }
+
+    /// Waits for one key at the console, at most `timeout_ms` when given. The default reads a
+    /// line and takes its first character.
+    fn console_read_key(&mut self, _timeout_ms: Option<u64>) -> Key {
+        match self.console_read_line() {
+            Some(line) => line.chars().next().map_or(Key::Pressed('\r'), Key::Pressed),
+            None => Key::End,
+        }
+    }
 
     /// Waits (`TIMEOUT`).
     fn sleep(&mut self, _milliseconds: u64) {}
