@@ -209,6 +209,8 @@ pub fn fc<H: Host>(me: &mut Interpreter<H>, rest: &str, io: &Io) -> Flow {
             }
         }
     }
+    // fc.exe prints the second name in upper case, as typed otherwise (Wine keeps its case).
+    let name2 = &name2.to_uppercase();
     me.outln(io, &format!("Comparing files {name1} and {name2}"));
     let report = if binary {
         compare_bytes(name1, &data[0], name2, &data[1])

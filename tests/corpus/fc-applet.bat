@@ -1,4 +1,5 @@
 @echo off
+:: wine-differs: Wine keeps the case of the second file name; fc.exe upper-cases it
 > a.txt echo alpha
 >> a.txt echo beta
 >> a.txt echo gamma

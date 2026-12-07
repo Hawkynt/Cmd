@@ -1,13 +1,13 @@
-Comparing files a.txt and c.txt
+Comparing files a.txt and C.TXT
 FC: no differences encountered
 
 same=0
-Comparing files a.txt and b.txt
+Comparing files a.txt and B.TXT
 ***** a.txt
 alpha
 beta
 gamma
-***** b.txt
+***** B.TXT
 alpha
 BETA
 gamma

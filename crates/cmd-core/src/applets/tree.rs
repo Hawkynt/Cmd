@@ -77,7 +77,8 @@ fn branch<H: Host>(me: &mut Interpreter<H>, dir: &str, prefix: &str, files: bool
             me.outln(io, &format!("{lead}{name}"));
         }
         if !names.is_empty() {
-            me.outln(io, lead.trim_end());
+            // tree.com keeps the trailing blanks of the separator line.
+            me.outln(io, &lead);
         }
     }
     for (i, name) in subdirs.iter().enumerate() {
