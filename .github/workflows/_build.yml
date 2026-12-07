@@ -28,7 +28,8 @@ jobs:
           - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu, archive: linux-x64.tar.gz }
           - { os: windows-latest, target: x86_64-pc-windows-msvc, archive: win-x64.zip }
           - { os: macos-latest, target: aarch64-apple-darwin, archive: macos-arm64.tar.gz }
-          - { os: macos-13, target: x86_64-apple-darwin, archive: macos-x64.tar.gz }
+          # GitHub retired the Intel macOS runners; Apple Silicon builds the x86-64 target natively.
+          - { os: macos-latest, target: x86_64-apple-darwin, archive: macos-x64.tar.gz }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
