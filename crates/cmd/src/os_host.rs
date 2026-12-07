@@ -336,6 +336,10 @@ impl Host for OsHost {
         (self.rng >> 16) as u32
     }
 
+    fn os_version(&self) -> cmd_core::host::OsVersion {
+        crate::os_version::current()
+    }
+
     fn newline(&self) -> &'static str {
         if cfg!(windows) { "\r\n" } else { "\n" }
     }

@@ -33,7 +33,8 @@ original does, not the way it is usually described. What it does not reproduce y
 [`docs/SPEC.md`](docs/SPEC.md) and tracked there, rule by rule.
 
 Around the language sits the other half of the problem: a batch file assumes Windows. Cmd maps drive
-letters onto the host filesystem, finds files regardless of case, translates `PATH` and path
+letters onto the host filesystem (`C:` is your home directory, `Z:` the root, `A:`/`B:`/`D:` a mounted
+floppy, USB stick or SD card, and disc), finds files regardless of case, translates `PATH` and path
 arguments for native programs, and provides the handful of Windows console tools (`find`, `findstr`,
 `sort`, `timeout`, `where`, `more`) whose names mean something else on Unix.
 
@@ -115,7 +116,7 @@ starting with `#!/usr/bin/env cmd` runs directly once it is executable.
 
 | Variable | Effect |
 | --- | --- |
-| `CMD_DRIVES` | Extra drive letters: `C=/home/me/c;D=/mnt/data`. `Z:` is always `/` unless redefined. |
+| `CMD_DRIVES` | Extra or replaced drive letters: `C=/home/me/c;E=/mnt/data`. By default `C:` is `$HOME`, `Z:` is `/`, `A:`/`B:`/`D:` the first mounted floppy, portable disk and optical disc. |
 | `CMD_EXE_RUNNER` | Program that runs Windows `.exe`/`.com` files, e.g. `wine`. |
 
 Switches follow cmd: `/C`, `/K`, `/Q`, `/E:ON|OFF`, `/V:ON|OFF`.

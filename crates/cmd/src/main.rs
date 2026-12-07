@@ -4,6 +4,7 @@
 mod drives;
 mod keys;
 mod os_host;
+mod os_version;
 mod processes;
 
 use std::path::Path;
@@ -105,7 +106,9 @@ fn run() -> i32 {
         i += 1;
     }
 
-    let drives = DriveMap::from_env(std::env::var("CMD_DRIVES").ok().as_deref());
+    let home = if cfg!(windows) { None } else { std::env::var_os("HOME").map(std::path::PathBuf::from) };
+    let media = if cfg!(windows) { Default::default() } else { drives::detect_media() };
+    let drives = DriveMap::new(home.as_deref(), &media, std::env::var("CMD_DRIVES").ok().as_deref());
     let cwd = std::env::current_dir().map(|p| drives.to_windows(&p)).unwrap_or_else(|_| "Z:\\".into());
     let env = initial_environment(&drives);
     let host = OsHost::new(drives);
@@ -169,7 +172,7 @@ fn initial_environment(drives: &DriveMap) -> Environment {
     let tmp = env.get("TMPDIR").map(str::to_string).unwrap_or_else(|| "/tmp".into());
     let user = env.get("USER").map(str::to_string);
     let mut defaults: Vec<(&str, String)> = vec![
-        ("OS", "Windows_NT".into()),
+        ("OS", os_version::os_variable()),
         ("TEMP", win(&tmp)),
         ("TMP", win(&tmp)),
         ("PATHEXT", ".COM;.EXE;.BAT;.CMD".into()),

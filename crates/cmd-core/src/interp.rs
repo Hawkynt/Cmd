@@ -1193,13 +1193,13 @@ impl<H: Host> Interpreter<H> {
         format!("{:2}:{:02}:{:02}.{:02}", t.hour, t.minute, t.second, t.centisecond)
     }
 
-    /// What `VER` and `$V` show: the version shape scripts parse (cmd.exe of Windows 10, MS-DOS 6.22),
-    /// then this implementation's own version.
+    /// What `VER` and `$V` show: the host's operating system in the shape scripts parse, cmd's
+    /// `Microsoft Windows [Version 10.0.19045]` or COMMAND.COM's `MS-DOS Version 6.22`.
     pub(crate) fn version_string(&self) -> String {
-        let own = env!("CARGO_PKG_VERSION");
+        let os = self.host.os_version();
         match self.dialect {
-            Dialect::Cmd => format!("Cmd [Version 10.0.19045] v{own}"),
-            Dialect::Command => format!("COMMAND [Version 6.22] v{own}"),
+            Dialect::Cmd => format!("{} [Version {}]", os.name, os.version),
+            Dialect::Command => format!("{} Version {}", os.name, os.version),
         }
     }
 

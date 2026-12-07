@@ -249,7 +249,7 @@ passed instead.
 | `MOVE`, `REN`/`RENAME` | ✅ | Wildcard renames (`*.txt *.bak`). |
 | `TYPE` | ✅ | |
 | `DIR` | ⚠️ | `/B`, `/S`, `/A[:D|-D]`; the long format has no free-space line. `/O`, `/W`, `/P` ignored. |
-| `PATH`, `PROMPT`, `TITLE`, `VER`, `VOL`, `CHCP`, `VERIFY`, `BREAK`, `CLS`, `COLOR`, `PAUSE` | ✅ | `VER` prints `Cmd [Version 10.0.19045] v<own version>` (COMMAND: `[Version 6.22]`), the shape scripts parse. `COLOR` is accepted and ignored; `CHCP` reports 65001. |
+| `PATH`, `PROMPT`, `TITLE`, `VER`, `VOL`, `CHCP`, `VERIFY`, `BREAK`, `CLS`, `COLOR`, `PAUSE` | ✅ | `VER` names the host's operating system in cmd's shape, `<system> [Version <version>]` (COMMAND: `<system> Version <version>`): `Arch Linux [Version 7.3.7-arch1]`, `macOS 15.1 [Version 24.1.0]`, on Windows its own `ver`. `COLOR` is accepted and ignored; `CHCP` reports 65001. |
 | `DATE`, `TIME` | ⚠️ | `/T` and display only; the clock is never set. US format. |
 | `START` | ⚠️ | Runs the program without waiting (`/WAIT` waits); no new window. |
 | `ASSOC`, `FTYPE` | ⚠️ | List all, show one, set (`.ext=type`, `type=command`), delete (`.ext=`). Seeded with cmd's own types (`.bat=batfile`, `batfile="%1" %*`, …). ⚠️ There is no registry: changes last for the session and do not make a file runnable by name. An unknown extension reports *File association not found for extension .x* (ERRORLEVEL 1), an unknown type *File type 'x' not found or no open command associated with it.* (ERRORLEVEL 2). |
@@ -282,13 +282,25 @@ without `.exe`) the applet runs, unless a real `.exe`/`.com`/`.bat`/`.cmd` of th
 
 ## 8. The host on Unix
 
-- **Drives.** `Z:` is `/`. `CMD_DRIVES="C=/home/me/c;D=/mnt/data"` adds or replaces drives. A host
-  path is shown with the drive of the longest matching root.
+- **Drives.** `C:` is the home directory and `Z:` is `/`. `A:` is the first mounted floppy, `B:` the
+  first mounted portable disk (USB stick or disk, SD card, any device the kernel marks removable) and
+  `D:` the first mounted optical disc; "first" by device name (`sdb` before `sdc`), at the first mount
+  point of the device's partitions. An unmounted or absent medium has no drive. A removable disk of at
+  most 2.88 MB is a floppy (a USB floppy drive looks like any other disk). Linux reads `/sys/block`
+  and `/proc/mounts`; macOS reads `mount` and calls a `cd9660`/`udf`/`cddafs` volume optical and a
+  FAT/exFAT volume under `/Volumes` portable (hypothesis: no internal volume is FAT); other systems
+  get `C:` and `Z:` only. `CMD_DRIVES="C=/home/me/c;E=/mnt/data"` adds or replaces drives. A host path
+  is shown with the drive of the longest matching root, so the home directory is `C:\`.
 - **Case.** A path component that does not exist with its exact spelling is matched
   case-insensitively, so `CALL Lib\Helper.BAT` finds `lib/helper.bat`.
 - **Environment.** `PATH` is shown in Windows form (`Z:\usr\bin;…`) and handed back to programs in
-  Unix form. Missing Windows variables are filled in: `OS=Windows_NT`, `COMSPEC`, `PATHEXT`,
-  `PROMPT`, `TEMP`/`TMP`, `USERPROFILE`, `HOMEDRIVE`/`HOMEPATH`, `USERNAME`, `COMPUTERNAME`.
+  Unix form. Missing Windows variables are filled in: `COMSPEC`, `PATHEXT`, `PROMPT`,
+  `TEMP`/`TMP`, `USERPROFILE` (`C:\`), `HOMEDRIVE`/`HOMEPATH` (`C:`/`\`), `USERNAME`, `COMPUTERNAME`,
+  and `OS` as `uname -s` names the system (`Linux`, `Darwin`, `FreeBSD`). Deliberate: a script that
+  tests `"%OS%"=="Windows_NT"` takes its non-NT branch.
+- **Version.** Linux: `PRETTY_NAME` of `/etc/os-release` (else `NAME VERSION`, else `Linux`) and the
+  kernel release; macOS: `sw_vers` product name and version and the Darwin release; other Unix:
+  `uname -s` and `uname -r`.
 - **Arguments.** For a native program, an argument that is an absolute path on a mapped drive is
   translated to the host path; a relative one containing `\` is translated when it names something
   that exists. Everything else is passed unchanged.
