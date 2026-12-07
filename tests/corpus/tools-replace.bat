@@ -1,4 +1,5 @@
 @echo off
+:: wine-differs: Wine has no replace
 md src
 md dst\sub
 echo new>src\a.txt

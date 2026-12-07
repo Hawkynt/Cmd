@@ -1,4 +1,5 @@
 @echo off
+:: wine-differs: Wine has no forfiles
 md ff\sub
 <nul set /p =abc>ff\a.txt
 <nul set /p =hello>ff\b.log

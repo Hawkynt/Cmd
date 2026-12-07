@@ -1,4 +1,5 @@
 @echo off
+:: wine-differs: Wine has no certutil
 <nul set /p =abc>h.txt
 certutil -hashfile h.txt 2>&1
 echo el %errorlevel%

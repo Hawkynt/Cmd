@@ -1,4 +1,5 @@
 @echo off
+:: wine-differs: Wine's reg and setx print their own texts (reg: Unable to find …) in another layout
 reg delete HKCU\Software\CmdCorpus /f >nul 2>&1
 setx CMD_CORPUS_TEST hello 2>&1
 echo el %errorlevel%

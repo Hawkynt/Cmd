@@ -1,4 +1,5 @@
 @echo off
+:: wine-differs: Wine's doskey, clip and mode do not exist or print nothing
 echo hi | clip
 echo el %errorlevel%
 doskey ls=dir /b $* 2>&1
