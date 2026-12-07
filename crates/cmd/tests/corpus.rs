@@ -88,6 +88,12 @@ fn diff(want: &str, got: &str) -> String {
             ));
         }
     }
+    // Lines can agree while the texts do not: a stray CR before a line end, a missing last line end.
+    if out.is_empty() && want != got {
+        let at = want.bytes().zip(got.bytes()).take_while(|(a, b)| a == b).count();
+        let near = |s: &str| s.get(at.saturating_sub(20)..(at + 20).min(s.len())).unwrap_or("").to_string();
+        out.push_str(&format!("  byte {at}: expected …{:?}…, got …{:?}…\n", near(want), near(got)));
+    }
     out
 }
 
