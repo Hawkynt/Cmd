@@ -1,0 +1,22 @@
+src\a.txt
+src\b.log
+2 File(s) copied
+el=0
+3 File(s) copied
+el=0
+src\a.txt
+1 File(s) copied
+el=0
+File not found - nosuch
+0 File(s) copied
+el=4
+src\a.txt
+src\b.log
+src\sub\c.txt
+3 File(s)
+el=0
+no dst5
+src\a.txt
+1 File(s) copied
+el=0
+c

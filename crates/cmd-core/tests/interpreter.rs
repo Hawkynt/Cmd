@@ -17,6 +17,10 @@ struct World {
     stdout: Vec<u8>,
     stderr: Vec<u8>,
     spawned: Vec<(String, Vec<String>)>,
+    slept: Vec<u64>,
+    keys: Vec<Key>,
+    links: Vec<(String, String, LinkKind)>,
+    processes: Vec<ProcessInfo>,
 }
 
 #[derive(Clone, Default)]
@@ -149,6 +153,23 @@ impl Host for FakeHost {
         self.0.borrow_mut().spawned.push((request.program, request.args));
         Ok(3)
     }
+    fn sleep(&mut self, milliseconds: u64) {
+        self.0.borrow_mut().slept.push(milliseconds);
+    }
+    fn console_read_key(&mut self, _timeout_ms: Option<u64>) -> Key {
+        let mut w = self.0.borrow_mut();
+        if w.keys.is_empty() { Key::End } else { w.keys.remove(0) }
+    }
+    fn create_link(&mut self, link: &str, target: &str, kind: LinkKind) -> io::Result<()> {
+        if self.metadata(link).is_some() {
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
+        self.0.borrow_mut().links.push((link.to_string(), target.to_string(), kind));
+        Ok(())
+    }
+    fn processes(&mut self) -> Vec<ProcessInfo> {
+        self.0.borrow().processes.clone()
+    }
     fn now(&self) -> LocalTime {
         LocalTime { year: 2026, month: 12, day: 6, hour: 9, minute: 5, second: 7, centisecond: 42, weekday: 0 }
     }
@@ -271,4 +292,100 @@ fn dynamic_variables() {
     let mut i = interpreter(&host, Options::default());
     i.run_line("echo %DATE%,%TIME%,%CMDEXTVERSION%");
     assert_eq!(host.stdout(), "Sun 12/06/2026, 9:05:07.42,2\n");
+}
+
+// Given `ping -n 6` to the loopback address (the classic batch sleep), then five seconds pass:
+// one second between echoes, none after the last.
+#[test]
+fn ping_to_the_loopback_address_waits_a_second_between_echoes() {
+    let host = given();
+    let mut cmd = interpreter(&host, Options::default());
+    cmd.run_line("ping -n 6 127.0.0.1 >nul");
+    assert_eq!(host.0.borrow().slept, vec![1000; 5]);
+    assert_eq!(cmd.errorlevel, 0);
+}
+
+// Given console keys, CHOICE beeps at keys that are not choices and sets the index of the one taken.
+#[test]
+fn choice_reads_keys_from_the_console() {
+    let host = given();
+    host.0.borrow_mut().keys = vec![Key::Pressed('q'), Key::Pressed('B')];
+    let mut cmd = interpreter(&host, Options::default());
+    cmd.run_line("choice /c abc /m \"Pick\"");
+    assert_eq!(host.stdout(), "Pick [A,B,C]?\x07B\n");
+    assert_eq!(cmd.errorlevel, 2);
+}
+
+// Given a timeout and no key, CHOICE takes the default.
+#[test]
+fn choice_takes_the_default_when_the_time_is_up() {
+    let host = given();
+    host.0.borrow_mut().keys = vec![Key::TimedOut];
+    let mut cmd = interpreter(&host, Options::default());
+    cmd.run_line("choice /c yn /t 5 /d n");
+    assert_eq!(host.stdout(), "[Y,N]?N\n");
+    assert_eq!(cmd.errorlevel, 2);
+}
+
+// MKLINK hands the link, the target as written and the kind to the host.
+#[test]
+fn mklink_creates_each_kind_of_link() {
+    let host = given();
+    host.file("C:\\work\\t.txt", "x").dir("C:\\work\\d");
+    let mut cmd = interpreter(&host, Options::default());
+    cmd.run_line("mklink l t.txt & mklink /d dl d & mklink /h h t.txt & mklink /j j d");
+    let links = host.0.borrow().links.clone();
+    assert_eq!(
+        links,
+        vec![
+            ("C:\\work\\l".to_string(), "t.txt".to_string(), LinkKind::File),
+            ("C:\\work\\dl".to_string(), "d".to_string(), LinkKind::Directory),
+            ("C:\\work\\h".to_string(), "C:\\work\\t.txt".to_string(), LinkKind::Hard),
+            ("C:\\work\\j".to_string(), "C:\\work\\d".to_string(), LinkKind::Junction),
+        ]
+    );
+}
+
+// TASKLIST shows the host's processes, filters by image name with or without `.exe`, and
+// formats them as a table, a list or CSV.
+#[test]
+fn tasklist_filters_and_formats_the_host_processes() {
+    let host = given();
+    host.0.borrow_mut().processes = vec![
+        ProcessInfo { name: "bash".into(), pid: 7, memory_kib: 4096 },
+        ProcessInfo { name: "cmd".into(), pid: 42, memory_kib: 12345 },
+    ];
+    let mut cmd = interpreter(&host, Options::default());
+    cmd.run_line("tasklist /fi \"imagename eq cmd.exe\"");
+    cmd.run_line("tasklist /fo csv /nh /fi \"pid ne 42\"");
+    cmd.run_line("tasklist /fo list /fi \"imagename eq CMD\"");
+    assert_eq!(
+        host.stdout(),
+        concat!(
+            "\n",
+            "Image Name                     PID Session Name        Session#    Mem Usage\n",
+            "========================= ======== ================ =========== ============\n",
+            "cmd                             42 Console                    1     12,345 K\n",
+            "\"bash\",\"7\",\"Console\",\"1\",\"4,096 K\"\n",
+            "\n",
+            "Image Name:   cmd\n",
+            "PID:          42\n",
+            "Session Name: Console\n",
+            "Session#:     1\n",
+            "Mem Usage:    12,345 K\n",
+        )
+    );
+}
+
+// XCOPY asks before overwriting; the answer comes from its input.
+#[test]
+fn xcopy_asks_before_overwriting() {
+    let host = given();
+    host.file("C:\\work\\a.txt", "new").dir("C:\\work\\out").file("C:\\work\\out\\a.txt", "old");
+    let mut cmd = interpreter(&host, Options::default());
+    cmd.run_line("echo n| xcopy a.txt out");
+    assert_eq!(host.stderr(), "");
+    assert_eq!(host.stdout(), "Overwrite C:\\work\\out\\a.txt (Yes/No/All)? n\n0 File(s) copied\n");
+    cmd.run_line("echo y| xcopy a.txt out >nul");
+    assert_eq!(host.0.borrow().files["C:\\WORK\\OUT\\A.TXT"].1.as_deref(), Some(&b"new"[..]));
 }

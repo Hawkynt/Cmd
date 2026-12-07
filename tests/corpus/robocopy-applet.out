@@ -1,0 +1,10 @@
+el=1
+el=0
+el=1
+sub copied
+log skipped
+el=2
+el=3
+extra purged
+mirrored sub
+el=16
