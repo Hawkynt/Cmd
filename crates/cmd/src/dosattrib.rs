@@ -1,8 +1,8 @@
 //! DOS attributes on Unix, where Wine and Samba keep them: the `user.DOSATTRIB` extended attribute,
 //! as Wine writes it - `0x` and the attribute bits in hex (hidden 0x2, system 0x4, archive 0x20).
 //! Read-only is the write permission. Without the attribute a file is archive and nothing else, a
-//! directory nothing, and a name starting with a dot is hidden. Linux only; elsewhere attributes are
-//! derived and cannot be set beyond read-only.
+//! directory nothing, and a name starting with a dot is hidden. Linux and macOS; elsewhere attributes
+//! are derived and cannot be set beyond read-only.
 
 use std::io;
 use std::path::Path;
@@ -12,7 +12,8 @@ use cmd_core::host::Attributes;
 const HIDDEN: u32 = 0x2;
 const SYSTEM: u32 = 0x4;
 const ARCHIVE: u32 = 0x20;
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+// Unused where no extended attributes are kept (Windows has real attributes, the BSDs differ).
+#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
 const NAME: &str = "user.DOSATTRIB";
 
 /// The bits of a `user.DOSATTRIB` value: Wine's `0x22`, or plain decimal.
@@ -65,33 +66,41 @@ pub fn write(path: &Path, attributes: &Attributes) -> io::Result<()> {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn get(path: &Path) -> Option<Vec<u8>> {
     use std::os::unix::ffi::OsStrExt;
     let p = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
     let n = std::ffi::CString::new(NAME).ok()?;
     let mut buf = [0u8; 64];
     // SAFETY: valid NUL-terminated strings and a buffer of the given length.
+    #[cfg(target_os = "linux")]
     let len = unsafe { libc::getxattr(p.as_ptr(), n.as_ptr(), buf.as_mut_ptr().cast(), buf.len()) };
+    // SAFETY: as above; macOS adds a position (0) and options (0: follow links).
+    #[cfg(target_os = "macos")]
+    let len = unsafe { libc::getxattr(p.as_ptr(), n.as_ptr(), buf.as_mut_ptr().cast(), buf.len(), 0, 0) };
     (len > 0).then(|| buf[..len as usize].to_vec())
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn get(_path: &Path) -> Option<Vec<u8>> {
     None
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn set(path: &Path, value: &str) -> io::Result<()> {
     use std::os::unix::ffi::OsStrExt;
     let p = std::ffi::CString::new(path.as_os_str().as_bytes())?;
     let n = std::ffi::CString::new(NAME)?;
     // SAFETY: valid NUL-terminated strings and a value buffer of the given length.
+    #[cfg(target_os = "linux")]
     let rc = unsafe { libc::setxattr(p.as_ptr(), n.as_ptr(), value.as_ptr().cast(), value.len(), 0) };
+    // SAFETY: as above; macOS adds a position (0) and options (0).
+    #[cfg(target_os = "macos")]
+    let rc = unsafe { libc::setxattr(p.as_ptr(), n.as_ptr(), value.as_ptr().cast(), value.len(), 0, 0) };
     if rc == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn set(_path: &Path, value: &str) -> io::Result<()> {
     // Only read-only can be kept here; the other bits are ignored unless something is asked of them.
     if parse(value.as_bytes()).unwrap_or(0) & (HIDDEN | SYSTEM) != 0 {
@@ -116,7 +125,7 @@ mod tests {
 
     // Given a plain file, when it becomes hidden and read-only and then plain again, both changes
     // stick: the attribute is written while the file can still be written.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn hidden_and_read_only_can_be_set_together() {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
