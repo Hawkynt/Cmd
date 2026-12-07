@@ -1,0 +1,9 @@
+eq
+case-sensitive
+no-args
+exists
+missing
+nul
+el1
+not-el2
+end

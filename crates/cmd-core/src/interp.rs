@@ -189,6 +189,8 @@ pub struct Interpreter<H: Host> {
     /// How many pipes are running, and whether a stage of one was an unknown command.
     pipe_depth: usize,
     pipe_unknown: bool,
+    /// What `cmd /c` returns when it is not ERRORLEVEL (see `run_line`).
+    top_code: Option<i32>,
     frames: Vec<Frame>,
     locals: Vec<LocalState>,
     pub(crate) for_vars: Vec<(char, String)>,
@@ -224,6 +226,7 @@ impl<H: Host> Interpreter<H> {
             batch_end_code: 0,
             pipe_depth: 0,
             pipe_unknown: false,
+            top_code: None,
             frames: Vec::new(),
             locals: Vec::new(),
             for_vars: Vec::new(),
@@ -280,8 +283,9 @@ impl<H: Host> Interpreter<H> {
 
     /// Runs one command line in command-line mode (`/C`, `/K`, the prompt).
     pub fn run_line(&mut self, text: &str) -> i32 {
+        self.top_code = None;
         let expanded = expand::percent(text, false, self);
-        match parse::parse_line(&expanded) {
+        match parse::parse_line_as(&expanded, self.dialect == Dialect::Command) {
             Ok(line) => {
                 let flow = self.exec(&line.node, &Io::console());
                 self.finish_top_flow(flow);
@@ -291,7 +295,9 @@ impl<H: Host> Interpreter<H> {
                 self.errorlevel = 255;
             }
         }
-        self.exit.unwrap_or(self.errorlevel)
+        // `cmd /c x.bat` returns the batch file's last command's code, `cmd /c unknown` returns 1
+        // (ERRORLEVEL is 9009 there), anything else ERRORLEVEL (recorded from cmd.exe).
+        self.exit.or(self.top_code).unwrap_or(self.errorlevel)
     }
 
     fn finish_top_flow(&mut self, flow: Flow) {
@@ -368,6 +374,9 @@ impl<H: Host> Interpreter<H> {
         let saved_for = std::mem::take(&mut self.for_vars);
         let flow = self.run_frame();
         self.batch_end_code = self.last_code;
+        if self.frames.len() == 1 {
+            self.top_code = Some(self.last_code);
+        }
         self.for_vars = saved_for;
         let frame = self.frames.pop().expect("frame");
         while self.locals.len() > frame.locals_base {
@@ -385,6 +394,12 @@ impl<H: Host> Interpreter<H> {
             let Some(read) = self.read_logical() else { return Flow::Next };
             let (line, _text) = match read {
                 Ok(x) => x,
+                // COMMAND.COM reports the line and goes on with the next one (recorded from MS-DOS 6.22).
+                Err(e) if self.dialect == Dialect::Command => {
+                    let msg = if let ParseError::Message(m) = &e { m.clone() } else { "Syntax error".into() };
+                    self.errln_console(&msg);
+                    continue;
+                }
                 Err(e) => {
                     self.errln_console(&e.to_string());
                     // A batch file stopped by a syntax error ends cmd /c with 255 (recorded from cmd.exe).
@@ -394,7 +409,9 @@ impl<H: Host> Interpreter<H> {
                 }
             };
             if self.echo && !line.quiet {
-                self.echo_command(&crate::render::render(&line.node));
+                // COMMAND.COM shows the line as read; cmd.exe re-renders the parsed command.
+                let shown = if self.dialect == Dialect::Command { _text } else { crate::render::render(&line.node) };
+                self.echo_command(&shown);
             }
             match self.exec(&line.node, &Io::console()) {
                 Flow::Next => {}
@@ -455,7 +472,7 @@ impl<H: Host> Interpreter<H> {
                 Ok(t) => t,
                 Err(e) => {
                     self.frames.last_mut().expect("frame").pos = pos + 1;
-                    return Some(Err(ParseError::Expansion(e.to_string())));
+                    return Some(Err(ParseError::Message(e.to_string())));
                 }
             };
             pos += 1;
@@ -468,7 +485,7 @@ impl<H: Host> Interpreter<H> {
                     Ok(t) => t,
                     Err(e) => {
                         self.frames.last_mut().expect("frame").pos = pos + 1;
-                        return Some(Err(ParseError::Expansion(e.to_string())));
+                        return Some(Err(ParseError::Message(e.to_string())));
                     }
                 };
                 // The caret escapes the first character of the next line (`^` + `&…` stays text).
@@ -480,7 +497,7 @@ impl<H: Host> Interpreter<H> {
             }
             self.frames.last_mut().expect("frame").pos = pos;
             buf.push_str(&text);
-            match parse::parse_line(&buf) {
+            match parse::parse_line_as(&buf, self.dialect == Dialect::Command) {
                 Ok(line) => return Some(Ok((line, buf))),
                 Err(ParseError::Incomplete) => buf.push('\n'),
                 Err(e) => return Some(Err(e)),
@@ -860,8 +877,20 @@ impl<H: Host> Interpreter<H> {
     fn exec_if(&mut self, node: &IfNode, io: &Io) -> Flow {
         let truth = match &node.cond {
             Cond::Exist(p) => {
-                let p = strip_quotes(&self.late_expand(p)).to_string();
-                self.exists(&p)
+                let raw = self.late_expand(p);
+                let p = strip_quotes(&raw).to_string();
+                // `dir\NUL` works as "the directory exists" only unquoted (recorded from cmd.exe).
+                if raw.contains('"') && winpath::file_name(&p).eq_ignore_ascii_case("nul") && p.contains(['\\', '/']) {
+                    false
+                } else if self.dialect == Dialect::Command
+                    && !winpath::file_name(&p).eq_ignore_ascii_case("nul")
+                    && self.host.metadata(&self.abs(&p)).is_some_and(|m| m.is_dir)
+                {
+                    // COMMAND.COM looks for files: a directory does not exist for IF EXIST.
+                    false
+                } else {
+                    self.exists(&p)
+                }
             }
             Cond::Defined(v) => {
                 let v = self.late_expand(v);
@@ -897,6 +926,9 @@ impl<H: Host> Interpreter<H> {
         }
         let full = self.abs(p);
         let name = winpath::file_name(&full);
+        if !p.contains(['\\', '/', ':']) && is_device(name) {
+            return true;
+        }
         if name.eq_ignore_ascii_case("nul") {
             return self.host.metadata(&winpath::parent(&full)).is_some_and(|m| m.is_dir);
         }
@@ -963,7 +995,13 @@ impl<H: Host> Interpreter<H> {
 
     fn for_files(&mut self, set: &str, dirs: bool) -> Vec<Vec<String>> {
         let mut out = Vec::new();
-        for token in split_batch_args(set) {
+        // COMMAND.COM splits the set at every delimiter; quotes do not group (`"q w"` is `"q`, `w"`).
+        let tokens: Vec<String> = if self.dialect == Dialect::Command {
+            set.split(is_delim).filter(|t| !t.is_empty()).map(str::to_string).collect()
+        } else {
+            split_batch_args(set)
+        };
+        for token in tokens {
             let bare = strip_quotes(&token).to_string();
             let name = winpath::file_name(&bare).to_string();
             if winpath::has_wildcard(&name) {
@@ -1084,7 +1122,11 @@ impl<H: Host> Interpreter<H> {
         {
             return self.change_drive(bare.as_bytes()[0] as char, io);
         }
-        let found = self.resolve(&bare);
+        // `cmd` is always there on Windows; here it is this interpreter (COMSPEC) when PATH has none.
+        let found = self.resolve(&bare).or_else(|| {
+            let stem = winpath::split_ext(&bare).0.to_ascii_lowercase();
+            (stem == "cmd" || stem == "command").then(|| self.lookup("COMSPEC")).flatten()
+        });
         let windows_ext = |p: &str| {
             let ext = winpath::split_ext(winpath::file_name(p)).1.to_ascii_lowercase();
             [".exe", ".com", ".bat", ".cmd"].contains(&ext.as_str())
@@ -1102,6 +1144,9 @@ impl<H: Host> Interpreter<H> {
             }
             if self.pipe_depth > 0 {
                 self.pipe_unknown = true;
+            }
+            if self.frames.is_empty() {
+                self.top_code = Some(1);
             }
             self.errln(io, &format!("'{bare}' is not recognized as an internal or external command,"));
             self.errln(io, "operable program or batch file.");
@@ -1752,13 +1797,30 @@ fn linguistic(l: &str, r: &str, ignore_case: bool) -> std::cmp::Ordering {
         };
         (class, c.to_lowercase().next().unwrap_or(c))
     };
-    let primary = l.chars().map(key).cmp(r.chars().map(key));
-    if primary != std::cmp::Ordering::Equal || ignore_case {
+    // Word sort: a hyphen or an apostrophe only counts when everything else is equal.
+    let ignored = |c: &char| *c == '-' || *c == '\'';
+    let primary = l.chars().filter(|c| !ignored(c)).map(key).cmp(r.chars().filter(|c| !ignored(c)).map(key));
+    if primary != std::cmp::Ordering::Equal {
         return primary;
     }
     // Lower case sorts first: compare with the case bit flipped.
     let tie = |c: char| if c.is_uppercase() { 1 } else { 0 };
-    l.chars().map(tie).cmp(r.chars().map(tie))
+    let case = l.chars().filter(|c| !ignored(c)).map(tie).cmp(r.chars().filter(|c| !ignored(c)).map(tie));
+    if case != std::cmp::Ordering::Equal && !ignore_case {
+        return case;
+    }
+    l.chars().filter(ignored).count().cmp(&r.chars().filter(ignored).count())
+}
+
+/// Whether a bare name is one of the devices every directory has (`CON`, `NUL`, `PRN`, `AUX`,
+/// `COM1`…`COM9`, `LPT1`…`LPT9`).
+fn is_device(name: &str) -> bool {
+    let upper = name.to_ascii_uppercase();
+    let stem = upper.split('.').next().unwrap_or("");
+    matches!(stem, "CON" | "NUL" | "PRN" | "AUX")
+        || (stem.len() == 4
+            && (stem.starts_with("COM") || stem.starts_with("LPT"))
+            && matches!(stem.as_bytes()[3], b'1'..=b'9'))
 }
 
 /// One line from a reader, without its line ending; `None` at the end. Bytes that are not UTF-8

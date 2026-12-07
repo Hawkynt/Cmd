@@ -1,4 +1,5 @@
 @echo off
+:: wine-differs: Wine resets ERRORLEVEL after CALL :label
 call :fail
 md QZp1
 echo md: %errorlevel%

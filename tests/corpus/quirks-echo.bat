@@ -1,4 +1,5 @@
 @echo off
+:: wine-differs: Wine says Echo is OFF and treats echo, echo= echo+ differently
 echo
 echo.
 echo(

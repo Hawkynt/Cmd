@@ -1,4 +1,5 @@
 @echo off
+:: wine-differs: Wine drops a whole undefined variable with an edit; cmd.exe only its name and colon
 set "s=Hello World hello"
 echo [%s:hello=bye%]
 echo [%s:*o=X%]

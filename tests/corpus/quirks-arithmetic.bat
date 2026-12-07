@@ -1,4 +1,5 @@
 @echo off
+:: wine-differs: Wine sets ERRORLEVEL 1 on SET /A errors (cmd.exe the message id) and assigns on overflow
 set /a a=010
 echo octal=%a%
 set /a a=0x1F

@@ -18,8 +18,10 @@ const CLEARS_IN_CMD: &[&str] = &["SET", "PATH", "PROMPT", "ASSOC", "FTYPE", "DPA
 
 /// The internal commands that set ERRORLEVEL to 0 on success in any batch file; the others leave it
 /// alone (recorded from cmd.exe, spec §5.3).
-const RESETS_ON_SUCCESS: &[&str] =
-    &["MD", "MKDIR", "CD", "CHDIR", "TYPE", "COPY", "DEL", "ERASE", "SETLOCAL", "PUSHD", "POPD", "VERIFY", "VER"];
+const RESETS_ON_SUCCESS: &[&str] = &[
+    "MD", "MKDIR", "CD", "CHDIR", "TYPE", "COPY", "DEL", "ERASE", "SETLOCAL", "PUSHD", "POPD", "VERIFY", "VER", "REN",
+    "RENAME", "MOVE", "RD", "RMDIR", "DIR", "VOL", "CHCP", "MKLINK", "DATE", "TIME",
+];
 
 const BUILTINS: &[&str] = &[
     "ASSOC", "DPATH", "FTYPE", "MKLINK", "BREAK", "CALL", "CD", "CHDIR", "CHCP", "CLS", "COLOR", "COPY", "DATE", "DEL",
@@ -315,11 +317,19 @@ impl<H: Host> Interpreter<H> {
                 _ => self.fail(io, ""),
             };
         }
-        let body = unquote_assignment(r);
+        let dos = self.dialect == Dialect::Command;
+        // COMMAND.COM knows no `set "x=y"` quoting.
+        let body = if dos { r } else { unquote_assignment(r) };
         match body.split_once('=') {
             Some(("", _)) => self.fail(io, "The syntax of the command is incorrect."),
             Some((name, value)) => {
-                let (name, value) = (name.to_string(), value.to_string());
+                // COMMAND.COM stores the name in upper case and clears a missing variable silently.
+                let name = if dos { name.to_uppercase() } else { name.to_string() };
+                let value = value.to_string();
+                if dos && value.is_empty() {
+                    self.env.remove(&name);
+                    return self.ok();
+                }
                 if value.is_empty() && self.env.get(&name).is_none() {
                     return self.fail(io, &format!("Environment variable {name} not defined"));
                 }

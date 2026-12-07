@@ -17,8 +17,8 @@ pub enum ParseError {
     Unexpected(String),
     /// `The syntax of the command is incorrect.`
     Syntax,
-    /// An error phase 1 found (an invalid `%~`), with its message.
-    Expansion(String),
+    /// An error with its own message (an invalid `%~`, COMMAND.COM's *FOR cannot be nested*).
+    Message(String),
 }
 
 impl std::fmt::Display for ParseError {
@@ -27,7 +27,7 @@ impl std::fmt::Display for ParseError {
             ParseError::Incomplete => write!(f, "The syntax of the command is incorrect."),
             ParseError::Unexpected(t) => write!(f, "{t} was unexpected at this time."),
             ParseError::Syntax => write!(f, "The syntax of the command is incorrect."),
-            ParseError::Expansion(m) => f.write_str(m),
+            ParseError::Message(m) => f.write_str(m),
         }
     }
 }
@@ -42,7 +42,14 @@ pub struct Line {
 
 /// Parses one logical line. Newlines in `text` separate the commands of an open block.
 pub fn parse_line(text: &str) -> Result<Line, ParseError> {
-    let mut p = Parser { c: text.chars().collect(), i: 0, depth: 0 };
+    parse_line_as(text, false)
+}
+
+/// Parses one line the way COMMAND.COM does (`dos`): only `|`, `<` and `>` are operators — `&`,
+/// `&&`, `||`, parentheses and carets are plain text — IF knows only `==`, EXIST and ERRORLEVEL and
+/// has no ELSE, and FOR takes no switches and no nested FOR (recorded from MS-DOS 6.22).
+pub fn parse_line_as(text: &str, dos: bool) -> Result<Line, ParseError> {
+    let mut p = Parser { c: text.chars().collect(), i: 0, depth: 0, dos };
     p.skip_leading();
     let at = p.peek() == Some('@');
     let label = p.peek() == Some(':');
@@ -88,6 +95,8 @@ struct Parser {
     c: Vec<char>,
     i: usize,
     depth: usize,
+    /// COMMAND.COM's grammar (see `parse_line_as`).
+    dos: bool,
 }
 
 impl Parser {
@@ -138,7 +147,7 @@ impl Parser {
         let mut left = self.parse_andor(first)?;
         loop {
             self.skip_ws();
-            if self.peek() == Some('&') && self.peek_at(1) != Some('&') {
+            if !self.dos && self.peek() == Some('&') && self.peek_at(1) != Some('&') {
                 self.consume(1);
                 self.skip_ws();
                 if self.at_terminator() {
@@ -155,6 +164,9 @@ impl Parser {
 
     fn parse_andor(&mut self, first: Option<Node>) -> Result<Node, ParseError> {
         let mut left = self.parse_pipe(first)?;
+        if self.dos {
+            return Ok(left);
+        }
         loop {
             self.skip_ws();
             let op = match (self.peek(), self.peek_at(1)) {
@@ -213,12 +225,16 @@ impl Parser {
             return Ok(Node::Empty);
         }
         match self.peek() {
-            Some('(') => return self.parse_block(),
+            Some('(') if !self.dos => return self.parse_block(),
             Some(op @ ('&' | '|')) => {
                 let tok = if self.peek_at(1) == Some(op) { format!("{op}{op}") } else { op.to_string() };
                 return Err(ParseError::Unexpected(tok));
             }
-            Some(':') | Some(')') => {
+            Some(':') => {
+                self.skip_to_line_end();
+                return Ok(Node::Empty);
+            }
+            Some(')') if !self.dos => {
                 self.skip_to_line_end();
                 return Ok(Node::Empty);
             }
@@ -306,6 +322,10 @@ impl Parser {
             match ch {
                 '"' => {
                     in_quote = true;
+                    text.push(ch);
+                    self.consume(1);
+                }
+                '^' | '&' if self.dos => {
                     text.push(ch);
                     self.consume(1);
                 }
@@ -455,7 +475,7 @@ impl Parser {
         loop {
             self.skip_ws();
             match self.peek_keyword().as_str() {
-                "/i" => {
+                "/i" if !self.dos => {
                     ignore_case = true;
                     self.consume(2);
                 }
@@ -468,8 +488,11 @@ impl Parser {
         }
         let keyword = self.peek_keyword();
         let followed_by_space = |p: &Self, n: usize| matches!(p.peek_at(n), Some(' ' | '\t'));
+        let dos = self.dos;
         let cond = match keyword.as_str() {
-            k @ ("exist" | "defined" | "errorlevel" | "cmdextversion") if followed_by_space(self, k.len()) => {
+            k @ ("exist" | "errorlevel") | k @ ("defined" | "cmdextversion")
+                if followed_by_space(self, k.len()) && (!dos || matches!(k, "exist" | "errorlevel")) =>
+            {
                 self.consume(k.len());
                 let operand = self.read_operand(false);
                 if operand.is_empty() {
@@ -482,12 +505,18 @@ impl Parser {
                     _ => Cond::CmdExtVersion(operand),
                 }
             }
+            _ if dos => {
+                let (lhs, rhs) = self.dos_comparison()?;
+                Cond::Compare { lhs, op: CmpOp::Eq, rhs }
+            }
             _ => {
                 let lhs = self.read_operand(true);
                 self.skip_ws();
                 let op = if self.peek() == Some('=') && self.peek_at(1) == Some('=') {
                     self.consume(2);
                     CmpOp::Eq
+                } else if self.dos {
+                    return Err(ParseError::Syntax);
                 } else {
                     let word = self.peek_keyword();
                     let op = match word.as_str() {
@@ -510,8 +539,43 @@ impl Parser {
                 Cond::Compare { lhs, op, rhs }
             }
         };
-        let (then, otherwise) = self.parse_body(true)?;
+        let (then, otherwise) = if self.dos { (self.parse_seq(None)?, None) } else { self.parse_body(true)? };
+        if self.dos && then == Node::Empty {
+            return Err(ParseError::Syntax);
+        }
         Ok(Node::If(Box::new(IfNode { negate, ignore_case, cond, then, otherwise })))
+    }
+
+    /// COMMAND.COM's `IF string1==string2` (`TBATCH2.ASM`, `IFSTRING`): the first string runs to a
+    /// delimiter, everything up to the next `=` is passed over, a second `=` must follow, and the
+    /// second string runs from the next non-delimiter to a delimiter. Quotes mean nothing:
+    /// `if "a b"=="a b" x` compares `"a` with `"a` and runs `b" x`.
+    fn dos_comparison(&mut self) -> Result<(String, String), ParseError> {
+        let dos_delim = |c: char| matches!(c, ' ' | '\t' | ',' | ';' | '=');
+        let mut lhs = String::new();
+        while let Some(c) = self.peek().filter(|&c| c != '\n' && !dos_delim(c)) {
+            lhs.push(c);
+            self.consume(1);
+        }
+        while self.peek().is_some_and(|c| c != '=' && c != '\n') {
+            self.consume(1);
+        }
+        if self.peek() != Some('=') || self.peek_at(1) != Some('=') {
+            return Err(ParseError::Syntax);
+        }
+        self.consume(2);
+        while self.peek().is_some_and(dos_delim) {
+            self.consume(1);
+        }
+        let mut rhs = String::new();
+        while let Some(c) = self.peek().filter(|&c| c != '\n' && !dos_delim(c)) {
+            rhs.push(c);
+            self.consume(1);
+        }
+        if rhs.is_empty() || lhs.is_empty() {
+            return Err(ParseError::Syntax);
+        }
+        Ok((lhs, rhs))
     }
 
     /// The command of an IF or FOR: greedy to the end of the line. After a block, an IF also
@@ -543,6 +607,7 @@ impl Parser {
         loop {
             self.skip_ws();
             match self.peek_keyword().as_str() {
+                w if self.dos && w.starts_with('/') => return Err(ParseError::Syntax),
                 "/d" => {
                     kind = ForKind::Dirs;
                     self.consume(2);
@@ -619,6 +684,14 @@ impl Parser {
             return Err(ParseError::Unexpected(self.peek_word().unwrap_or_else(|| "newline".into())));
         }
         self.consume(2);
+        if self.dos {
+            self.skip_ws();
+            if self.peek_keyword() == "for" {
+                return Err(ParseError::Message("FOR cannot be nested".into()));
+            }
+            let body = self.parse_seq(None)?;
+            return Ok(Node::For(Box::new(ForNode { kind, var, set, options, body })));
+        }
         let (body, _) = self.parse_body(false)?;
         Ok(Node::For(Box::new(ForNode { kind, var, set, options, body })))
     }

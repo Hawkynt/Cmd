@@ -1,4 +1,5 @@
 @echo off
+:: wine-differs: Wine does not continue REM lines with a caret
 echo one& echo two
 echo redirect-first >out1.txt
 >out2.txt echo redirect-before

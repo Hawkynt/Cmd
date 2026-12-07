@@ -1,0 +1,21 @@
+1
+2
+3
+4
+5
+a & echo b
+6
+a && echo b
+7
+a 
+8
+LOWER=1
+MIXED=2
+9
+10
+dirnul
+11
+%~nx0 [~nx0]
+12
+unquoted
+13

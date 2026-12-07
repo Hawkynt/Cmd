@@ -1,4 +1,5 @@
 @echo off
+:: wine-differs: Wine's CLS writes no form feed and BREAK is unknown to it
 call :fail
 echo x>QZa.txt
 echo redirect-echo: %errorlevel%

@@ -1,4 +1,5 @@
 @echo off
+:: wine-differs: Wine's phase 5 treats carets differently
 setlocal enabledelayedexpansion
 set x=1
 (set x=2& echo pct=%x% bang=!x!)

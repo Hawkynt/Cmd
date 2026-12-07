@@ -1,10 +1,11 @@
 @echo off
+:: wine-differs: Wine honours the quoted dir\nul trick and shifts by 32 and more
 qzunknowncmd 2>nul
 echo unknown: %errorlevel%
 cmd /c qzunknowncmd 2>nul
 echo child-unknown: %errorlevel%
-cmd /c exit 9009
-echo child-9009: %errorlevel%
+cmd /c exit 200
+echo child-200: %errorlevel%
 md QZd2
 if exist QZd2\nul (echo unquoted-nul) else echo no-unquoted-nul
 if exist "QZd2\nul" (echo quoted-nul) else echo no-quoted-nul

@@ -122,6 +122,10 @@ cmd hello.bat
 `cmd /c "echo %OS% & ver"` runs one command line, `cmd` alone opens the prompt, and a batch file
 starting with `#!/usr/bin/env cmd` runs directly once it is executable.
 
+On Windows a batch file runs inside the calling cmd.exe, so what it `SET`s and where it `CD`s stays.
+To get that in a Unix shell, add `eval "$(cmd --shell-init bash)"` (or `zsh`, `sh`; fish:
+`cmd --shell-init fish | source`) to its startup file; `cmd setvars.bat` then changes the shell.
+
 ## ⚙️ Configuration
 
 | Variable | Effect |
@@ -130,6 +134,7 @@ starting with `#!/usr/bin/env cmd` runs directly once it is executable.
 | `CMD_EXE_RUNNER` | Program that runs Windows `.exe`/`.com` files, e.g. `wine`. |
 | `CMD_CONFIG` | The `CONFIG.SYS` that `/P` boots from (default `C:\CONFIG.SYS`, `AUTOEXEC.BAT` beside it). |
 | `CMD_SYS_SOURCE` | The folder whose files `SYS X:` copies onto the medium. |
+| `CMD_ENV_EXPORT` | File that receives the shell commands replaying a batch file's `SET`/`CD` (set by `--shell-init`). |
 
 Switches follow cmd: `/C`, `/K`, `/Q`, `/E:ON|OFF`, `/V:ON|OFF`, plus `/P` to boot like MS-DOS 6.
 

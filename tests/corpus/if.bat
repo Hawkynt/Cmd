@@ -1,4 +1,5 @@
 @echo off
+:: wine-differs: Wine returns ERRORLEVEL when the batch file ends; cmd.exe the last command's code
 if 1==1 echo eq
 if not 1==2 echo neq
 if "a b"=="a b" echo quoted-eq

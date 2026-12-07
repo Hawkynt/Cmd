@@ -1,4 +1,5 @@
 @echo off
+:: wine-differs: Wine changes a variable name's case on SET; cmd.exe keeps the first spelling
 set QZMyVar=1
 echo %qzmyvar% %QZMYVAR%
 set qzmyvar=2

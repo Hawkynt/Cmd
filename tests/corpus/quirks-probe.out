@@ -1,0 +1,28 @@
+unknown: 9009
+child-unknown: 1
+child-200: 200
+unquoted-nul
+no-quoted-nul
+trailing-sep
+trailing-dot
+nul
+con
+no-nodir-nul
+hyphen-not-lss
+hyphen2-not-lss
+underscore-lss-digit
+digit-lss-letter
+Z-not-lss-a
+a-lss-A
+ab-lss-B
+tilde-not-lss-bang
+bracket-lss-a
+space-lss
+10a-lss-9a
+i-equ
+shifts -1 0 0 0 -1 0
+gt 1073750990
+two-numbers 1073750990
+at 1073750990
+empty 1073750989
+bare 1073750989

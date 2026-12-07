@@ -23,6 +23,16 @@ changes beyond that is taken from COMMAND.COM's own source (MS-DOS 4.0, MIT, see
   the file. A missing label prints `Label not found` and ends the batch file.
 - A bare `ECHO` prints `ECHO is off` / `ECHO is on` (no period); an unknown command prints
   `Bad command or file name` and leaves ERRORLEVEL alone.
+- Phase 2 is COMMAND.COM's: only `|`, `<`, `>`, `>>` are operators; `&`, `&&`, `||`, `(`, `)` and
+  `^` are plain text (`(echo x)` is a bad command). `IF [NOT] ERRORLEVEL n`, `IF [NOT] EXIST file`
+  (files and devices; a directory does not exist) and `IF [NOT] s1==s2` with COMMAND.COM's own
+  comparison (`TBATCH2.ASM`): the first string runs to a delimiter, anything up to the next `==` is
+  passed over, the second string runs to a delimiter, quotes mean nothing and case counts; no ELSE,
+  no `/I`, no `EQU`… (*Syntax error*). `FOR` splits its set at delimiters regardless of quotes, takes
+  no switches (*Syntax error*) and no nested FOR (*FOR cannot be nested*). A line with a syntax error
+  is reported and skipped; the batch file goes on. ECHO ON shows the line as read.
+- `SET` stores the name in upper case, knows no `set "x=y"` quoting and clears a missing variable
+  silently; `CHOICE` takes MS-DOS 6's syntax (`/C[:]keys /N /S /T[:]c,nn text`).
 
 ## 2. Ubiquitous language
 
@@ -226,13 +236,15 @@ Keywords are matched case-insensitively and only as whole words. The tree types 
 ### 5.3 ERRORLEVEL ✅
 
 Programs set ERRORLEVEL to their exit code. Built-ins set it to 1 on failure. On success `MD`,
-`CD`, `TYPE`, `COPY`, `DEL`, `SETLOCAL`, `PUSHD`, `POPD`, `VERIFY`, `VER` and `CALL command` reset it
-to 0, while `ECHO`, `IF`, `FOR`, `SHIFT`, `GOTO`, `TITLE`, `SET /A`, `SET /P` and `CALL :label` leave
-it alone (recorded from cmd.exe); `EXIT /B n` sets it. `SET /A` errors set the message's id
+`CD`, `TYPE`, `COPY`, `DEL`, `REN`, `MOVE`, `RD`, `DIR`, `VOL`, `CHCP`, `MKLINK`, `DATE`, `TIME`,
+`SETLOCAL`, `PUSHD`, `POPD`, `VERIFY`, `VER` and `CALL command` reset it to 0, while `ECHO`, `IF`,
+`FOR`, `SHIFT`, `GOTO`, `TITLE`, `CLS`, `COLOR`, `BREAK`, `REM`, `PATH`, `PROMPT`, `SET`, `SET /A`,
+`SET /P`, `ENDLOCAL`, `ASSOC` and `CALL :label` leave it alone (recorded from cmd.exe); `EXIT /B n` sets it. `SET /A` errors set the message's id
 (*Divide by zero error.* 1073750993 and so on). An unknown command sets 9009; a missing `GOTO` label
 sets 1 and ends the batch file. A batch file that runs off its end makes `cmd /c x.bat` return its
 **last command's** code, not ERRORLEVEL (a final `ECHO` returns 0); a syntax error or an invalid `%~`
-ends it with 255. In a `.cmd` file (not a `.bat`) `SET`, `PATH`, `PROMPT`, `ASSOC`,
+ends it with 255, and so does an unknown command in a pipe (cmd.exe runs pipe stages in child
+processes). `cmd /c unknown` returns 1 although ERRORLEVEL is 9009 inside. In a `.cmd` file (not a `.bat`) `SET`, `PATH`, `PROMPT`, `ASSOC`,
 `FTYPE`, `DPATH` and `APPEND` set ERRORLEVEL to 0 on success. On Unix a process exit
 status keeps only the low 8 bits (9009 → 49).
 
@@ -397,6 +409,15 @@ every case under `wine cmd /c` as well. Where Wine is known to differ from cmd.e
 only older Wine versions are wrong, the case says `:: wine-min: <major> (<what>)` and the oracle skips
 it on a Wine older than that.
 
+`tests/corpus-command/name.bat` is the COMMAND.COM corpus: each case runs as `TEST.BAT` (so `%0`
+agrees) under `command /c TEST.BAT` beside the `_*.bat` helpers, and stdout must equal `name.out`,
+**recorded from MS-DOS 6.22**. Its oracle boots MS-DOS in QEMU: with `CMD_DOS_IMAGE` naming a raw
+hard-disk image with MS-DOS installed (not shipped — it is Microsoft's software; MS-DOS 6.22's
+Virtual PC disk converted with `qemu-img convert -O raw`) and `CMD_QEMU` or `qemu-system-i386` on the
+path, `cargo test -- --ignored` copies each case in with mtools, lets `AUTOEXEC.BAT` run it and reads
+the output back; `CORPUS_RECORD` keeps what MS-DOS printed. CI has no image, so it runs only the
+recorded comparison.
+
 The `polypiler-*.bat` cases are Polypiler's batch fixtures (`tests/fixtures/batch`, same author,
 LGPL-3.0-or-later), taken over unchanged apart from a `wine-differs` line where needed.
 
@@ -411,6 +432,7 @@ Following the sourcing ladder of `AGENTS.md`:
    **Microsoft's MS-DOS 4.0 source** (`github.com/microsoft/MS-DOS`, MIT, compatible): COMMAND.COM's
    `GOTO` label search (`TBATCH2.ASM`) and its message texts (`COMMAND.SKL`) give the COMMAND
    dialect's rules of §1; no code was taken over (it is 8086 assembly).
+   **MS-DOS 6.22 itself**, booted in QEMU, is the ground truth for the COMMAND dialect (§9).
    **Windows' own cmd.exe** is the ground truth: CI runs the whole corpus under it on
    `windows-latest` and keeps what it printed (§9).
 2. ReactOS and FreeDOS command interpreters (GPL): not consulted.

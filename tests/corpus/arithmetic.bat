@@ -1,4 +1,5 @@
 @echo off
+:: wine-differs: Wine returns ERRORLEVEL when the batch file ends; cmd.exe the last command's code
 set /a a=7*(3+1)
 echo %a%
 set /a b=a/3, c=a%%3

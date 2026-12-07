@@ -1,4 +1,5 @@
 @echo off
+:: wine-differs: Wine lacks IF CMDEXTVERSION
 if 10 GTR 9 echo numeric
 if "10" GTR "9" (echo quoted-numeric) else echo quoted-string
 if 010 EQU 8 echo octal-equ

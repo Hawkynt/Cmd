@@ -1,4 +1,5 @@
 @echo off
+:: wine-differs: Wine leaves ERRORLEVEL 0 after CALL to a missing label
 call :show a b
 call :show "q 1" two
 goto lbl2 extra words

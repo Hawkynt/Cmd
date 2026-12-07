@@ -1,4 +1,5 @@
 @echo off
+:: wine-differs: Wine's FOR /F does not skip ; comment lines by default
 for %%i in (a "b c" d,e;f=g	h) do echo [%%i]
 for %%i in (*.QZnomatch) do echo never
 for %%i in (QZ*.nomatch literal) do echo literal [%%i]

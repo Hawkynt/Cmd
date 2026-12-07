@@ -1,4 +1,5 @@
 @echo off
+:: wine-differs: Wine renders blocks, & and redirections differently under ECHO ON
 prompt $G
 echo on
 echo hello

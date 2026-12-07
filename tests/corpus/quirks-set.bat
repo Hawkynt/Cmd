@@ -1,4 +1,5 @@
 @echo off
+:: wine-differs: Wine leaves ERRORLEVEL 0 after SET /P from NUL and accepts SET =x
 set x=a b   
 echo [%x%]
 set "y=quoted"  ignored
