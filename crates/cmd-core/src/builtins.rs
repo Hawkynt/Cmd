@@ -422,9 +422,14 @@ impl<H: Host> Interpreter<H> {
                 ),
             );
         }
-        // A CALLed command starts from ERRORLEVEL 0 in cmd; COMMAND.COM hands it on (recorded from
-        // MS-DOS 6.22: an IF ERRORLEVEL ladder in a CALLed batch file sees the caller's).
-        if self.dialect == Dialect::Cmd {
+        // A CALLed batch file sees the caller's ERRORLEVEL (cmd.exe and MS-DOS 6.22); any other command
+        // CALLed in cmd starts from 0, so `call echo` leaves 0 behind (recorded from cmd.exe).
+        let batch = !is_builtin(&name, ext)
+            && self.resolve(&crate::interp::strip_quotes(&name)).is_some_and(|p| {
+                let ext = crate::winpath::split_ext(crate::winpath::file_name(&p)).1.to_ascii_lowercase();
+                ext == ".bat" || ext == ".cmd"
+            });
+        if self.dialect == Dialect::Cmd && !batch {
             self.errorlevel = 0;
         }
         self.run_command(&name, &args, io, true)

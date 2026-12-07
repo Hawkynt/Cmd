@@ -237,8 +237,8 @@ Keywords are matched case-insensitively and only as whole words. The tree types 
 
 Programs set ERRORLEVEL to their exit code. Built-ins set it to 1 on failure. On success `MD`,
 `CD`, `TYPE`, `COPY`, `DEL`, `REN`, `MOVE`, `RD`, `DIR`, `VOL`, `CHCP`, `MKLINK`, `DATE`, `TIME`,
-`SETLOCAL`, `PUSHD`, `POPD`, `VERIFY`, `VER` and `CALL command` reset it to 0 (COMMAND hands
-the caller's ERRORLEVEL on to a CALLed batch file, recorded from MS-DOS 6.22), while `ECHO`, `IF`,
+`SETLOCAL`, `PUSHD`, `POPD`, `VERIFY`, `VER` and `CALL command` reset it to 0 (after the command:
+what CALL runs still sees the caller's ERRORLEVEL, recorded from cmd.exe and MS-DOS 6.22), while `ECHO`, `IF`,
 `FOR`, `SHIFT`, `GOTO`, `TITLE`, `CLS`, `COLOR`, `BREAK`, `REM`, `PATH`, `PROMPT`, `SET`, `SET /A`,
 `SET /P`, `ENDLOCAL`, `ASSOC` and `CALL :label` leave it alone (recorded from cmd.exe); `EXIT /B n` sets it. `SET /A` errors set the message's id
 (*Divide by zero error.* 1073750993 and so on). An unknown command sets 9009; a missing `GOTO` label
@@ -283,7 +283,7 @@ interpreter (`COMSPEC`). A tool named by a path that does not exist (`C:\DOS\SMA
 | `MOVE`, `REN`/`RENAME` | ✅ | Wildcard renames (`*.txt *.bak`). |
 | `TYPE` | ✅ | |
 | `DIR` | ⚠️ | `/B`, `/S`, `/A[:D|-D]`; the long format has no free-space line. `/O`, `/W`, `/P` ignored. |
-| `PROMPT` | ✅ | cmd: `$P $G $L $B $Q $S $_ $$ $N $D $T $V $E $H $A $C $F $+ $M`; `$E` is ESC, so ANSI sequences colour the prompt. COMMAND knows MS-DOS 6.22's `$Q $$ $T $D $P $V $N $G $L $B $_ $E $H` only, `$H` erasing with BS SPACE BS; any other code shows nothing. A bare `PROMPT` restores `$P$G` (COMMAND: removes the variable, and the prompt is the drive and `>`). With ECHO ON a batch file shows the prompt before each command. Recorded from cmd.exe and MS-DOS 6.22. |
+| `PROMPT` | ✅ | cmd: `$P $G $L $B $Q $S $_ $$ $N $D $T $V $E $H $A $C $F $+ $M`; `$E` is ESC, so ANSI sequences colour the prompt. `$H` erases with BS SPACE BS; an unknown code ends the prompt (`a$xb` shows `a`). COMMAND knows MS-DOS 6.22's `$Q $$ $T $D $P $V $N $G $L $B $_ $E $H` only and shows nothing for any other code. A bare `PROMPT` restores `$P$G` (COMMAND: removes the variable, and the prompt is the drive and `>`). With ECHO ON a batch file shows the prompt before each command. Recorded from cmd.exe and MS-DOS 6.22. |
 | `PATH`, `TITLE`, `VER`, `VOL`, `CHCP`, `VERIFY`, `BREAK`, `CLS`, `COLOR`, `PAUSE` | ✅ | `VER` names the host's operating system in cmd's shape, `<system> [Version <version>]` (COMMAND: `<system> Version <version>`): `Arch Linux [Version 7.3.7-arch1]`, `macOS 15.1 [Version 24.1.0]`, on Windows its own `ver`. `COLOR` is accepted and ignored; `CHCP` reports 65001. |
 | `DATE`, `TIME` | ⚠️ | `/T` and display only; the clock is never set. US format. |
 | `START` | ⚠️ | Runs the program without waiting (`/WAIT` waits); no new window. |

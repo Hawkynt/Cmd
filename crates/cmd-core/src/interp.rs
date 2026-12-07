@@ -530,7 +530,8 @@ impl<H: Host> Interpreter<H> {
     /// Expands the PROMPT codes (`$P$G` and friends).
     /// The prompt `PROMPT` describes. COMMAND knows MS-DOS 6.22's codes only (`$Q $$ $T $D $P $V
     /// $N $G $L $B $_ $E $H`, `$H` erasing with BS SPACE BS) and without PROMPT shows the drive and
-    /// `>`; cmd adds `$S $A $C $F $+ $M`. An unknown code shows nothing (recorded from both).
+    /// `>`; cmd adds `$S $A $C $F $+ $M`. `$H` is BS SPACE BS in both. An unknown code shows nothing
+    /// in COMMAND and ends the prompt in cmd (recorded from MS-DOS 6.22 and cmd.exe).
     pub fn render_prompt(&self) -> String {
         let dos = self.dialect == Dialect::Command;
         let spec = self.env.get("PROMPT").unwrap_or(if dos { "$N$G" } else { "$P$G" }).to_string();
@@ -559,15 +560,15 @@ impl<H: Host> Interpreter<H> {
                 Some('T') => out.push_str(&self.time_string()),
                 Some('V') => out.push_str(&self.version_string()),
                 Some('E') => out.push('\u{1b}'),
-                Some('H') if dos => out.push_str("\u{8} \u{8}"),
-                Some('H') => out.push('\u{8}'),
+                Some('H') => out.push_str("\u{8} \u{8}"),
                 // The remote name of a network drive; local drives have none.
                 Some('M') => {}
                 Some('A') => out.push('&'),
                 Some('C') => out.push('('),
                 Some('F') => out.push(')'),
                 Some('+') => out.push_str(&"+".repeat(self.dir_stack.len())),
-                _ => {}
+                _ if dos => {}
+                _ => break,
             }
         }
         out
