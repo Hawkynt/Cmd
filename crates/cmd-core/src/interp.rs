@@ -186,6 +186,9 @@ pub struct Interpreter<H: Host> {
     pub(crate) last_code: i32,
     /// The code of the last command of the batch file that ended last (what `cmd /c x.bat` returns).
     batch_end_code: i32,
+    /// How many pipes are running, and whether a stage of one was an unknown command.
+    pipe_depth: usize,
+    pipe_unknown: bool,
     frames: Vec<Frame>,
     locals: Vec<LocalState>,
     pub(crate) for_vars: Vec<(char, String)>,
@@ -219,6 +222,8 @@ impl<H: Host> Interpreter<H> {
             errorlevel: 0,
             last_code: 0,
             batch_end_code: 0,
+            pipe_depth: 0,
+            pipe_unknown: false,
             frames: Vec::new(),
             locals: Vec::new(),
             for_vars: Vec::new(),
@@ -378,7 +383,7 @@ impl<H: Host> Interpreter<H> {
     fn run_frame(&mut self) -> Flow {
         loop {
             let Some(read) = self.read_logical() else { return Flow::Next };
-            let (line, text) = match read {
+            let (line, _text) = match read {
                 Ok(x) => x,
                 Err(e) => {
                     self.errln_console(&e.to_string());
@@ -389,7 +394,7 @@ impl<H: Host> Interpreter<H> {
                 }
             };
             if self.echo && !line.quiet {
-                self.echo_command(&text);
+                self.echo_command(&crate::render::render(&line.node));
             }
             match self.exec(&line.node, &Io::console()) {
                 Flow::Next => {}
@@ -409,6 +414,8 @@ impl<H: Host> Interpreter<H> {
                             } else {
                                 format!("The system cannot find the batch label specified - {label}")
                             });
+                            self.errorlevel = 1;
+                            self.last_code = 1;
                             return Flow::Abort;
                         }
                     }
@@ -481,9 +488,17 @@ impl<H: Host> Interpreter<H> {
         }
     }
 
+    /// ECHO ON shows each run of a FOR body, its variables filled in.
+    fn echo_for_body(&mut self, body: &Node) {
+        if self.echo && !matches!(body, Node::Simple(s) if s.quiet) && self.in_batch() {
+            let text = expand::for_vars(&crate::render::render(body), &self.for_vars, self);
+            self.echo_command(&text);
+        }
+    }
+
     fn echo_command(&mut self, text: &str) {
         let nl = self.host.newline();
-        let shown = text.trim().replace('\n', nl);
+        let shown = text.trim_start().replace('\n', nl);
         let line = format!("{nl}{}{shown}{nl}", self.render_prompt());
         self.host.console_write(false, line.as_bytes());
     }
@@ -581,7 +596,7 @@ impl<H: Host> Interpreter<H> {
             return Flow::Abort;
         }
         match node {
-            Node::Empty => Flow::Next,
+            Node::Empty | Node::Rem(_) => Flow::Next,
             Node::Simple(s) => self.exec_simple(s, io),
             Node::Block { body, redirs } => {
                 let Some(io) = self.apply_redirs(redirs, io) else { return Flow::Next };
@@ -635,6 +650,20 @@ impl<H: Host> Interpreter<H> {
     /// current directory is gone afterwards. A side that is a program runs concurrently with the
     /// other, joined by an OS pipe; two internal sides run one after the other (SPEC §5.2).
     fn exec_pipe(&mut self, a: &Node, b: &Node, io: &Io) -> Flow {
+        self.pipe_depth += 1;
+        let flow = self.exec_pipe_sides(a, b, io);
+        self.pipe_depth -= 1;
+        // cmd.exe runs a pipe's stages in child cmd.exe processes; an unknown command among them
+        // ends the batch file with 255 (recorded from cmd.exe).
+        if self.pipe_depth == 0 && std::mem::take(&mut self.pipe_unknown) && self.in_batch() {
+            self.errorlevel = 255;
+            self.last_code = 255;
+            return Flow::Abort;
+        }
+        flow
+    }
+
+    fn exec_pipe_sides(&mut self, a: &Node, b: &Node, io: &Io) -> Flow {
         let right_runs_alone = self.runs_concurrently(b);
         let left_runs_alone = !right_runs_alone && self.runs_concurrently(a);
         if right_runs_alone || left_runs_alone {
@@ -903,6 +932,7 @@ impl<H: Host> Interpreter<H> {
             for (k, v) in row.into_iter().enumerate() {
                 self.for_vars.push((offset_var(node.var, k), v));
             }
+            self.echo_for_body(&node.body);
             let f = self.exec(&node.body, io);
             self.for_vars.truncate(self.for_vars.len() - pushed);
             if !matches!(f, Flow::Next) {
@@ -920,6 +950,7 @@ impl<H: Host> Interpreter<H> {
         let mut i = start;
         while (step >= 0 && i <= end) || (step < 0 && i >= end) {
             self.for_vars.push((node.var, i.to_string()));
+            self.echo_for_body(&node.body);
             let f = self.exec(&node.body, io);
             self.for_vars.pop();
             if !matches!(f, Flow::Next) {
@@ -1068,6 +1099,9 @@ impl<H: Host> Interpreter<H> {
             if self.dialect == Dialect::Command {
                 self.errln(io, "Bad command or file name");
                 return Flow::Next;
+            }
+            if self.pipe_depth > 0 {
+                self.pipe_unknown = true;
             }
             self.errln(io, &format!("'{bare}' is not recognized as an internal or external command,"));
             self.errln(io, "operable program or batch file.");

@@ -8,7 +8,7 @@
 [llo]
 [a==c]
 [b=c]
-e=[] sub=[] slice=[]
+e=[] sub=[a=be:~1]
 undefined=[]
 pct=[100%] lone=[50]
 []

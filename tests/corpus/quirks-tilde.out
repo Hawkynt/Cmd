@@ -5,11 +5,11 @@ d0 is the drive
 p0 ends with [\]
 1=["with space.txt"] ~1=[with space.txt] ~n1=[with space] ~x1=[.txt]
 2=[plain] ~2=[plain]
-3=["a"b" ""] ~3=[ab ]
+3=["a"b" ""] ~3=[a"b" "]
 4=[] ~4=[]
 5=[] *=["with space.txt" plain "a"b" ""]
 [C:] [\dir one\] [file.name] [.ext] [file.name.ext] [C:\dir one\]
-trailing slash: [b] [b]
+trailing slash: [] []
 dotfile: [] [.bashrc]
 noext: [noext] []
 normalized

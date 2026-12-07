@@ -8,8 +8,18 @@ use crate::interp::{Dialect, Flow, Interpreter, Io, parse_int, strip_quotes};
 use crate::parse::is_delim;
 use crate::winpath;
 
+/// Whether a path names the NUL device, which reads as an empty file.
+fn is_nul(path: &str) -> bool {
+    winpath::file_name(path).eq_ignore_ascii_case("nul")
+}
+
 /// The commands that set ERRORLEVEL to 0 on success in a `.cmd` file (spec §5.3).
 const CLEARS_IN_CMD: &[&str] = &["SET", "PATH", "PROMPT", "ASSOC", "FTYPE", "DPATH", "APPEND"];
+
+/// The internal commands that set ERRORLEVEL to 0 on success in any batch file; the others leave it
+/// alone (recorded from cmd.exe, spec §5.3).
+const RESETS_ON_SUCCESS: &[&str] =
+    &["MD", "MKDIR", "CD", "CHDIR", "TYPE", "COPY", "DEL", "ERASE", "SETLOCAL", "PUSHD", "POPD", "VERIFY", "VER"];
 
 const BUILTINS: &[&str] = &[
     "ASSOC", "DPATH", "FTYPE", "MKLINK", "BREAK", "CALL", "CD", "CHDIR", "CHCP", "CLS", "COLOR", "COPY", "DATE", "DEL",
@@ -94,7 +104,8 @@ impl<H: Host> Interpreter<H> {
         }
         let flow = self.dispatch(name, rest, io)?;
         // In a `.cmd` file these clear ERRORLEVEL when they succeed; a `.bat` keeps it (spec §5.3).
-        if CLEARS_IN_CMD.contains(&name) && self.last_code == 0 && self.in_cmd_file() {
+        let clears = RESETS_ON_SUCCESS.contains(&name) || (CLEARS_IN_CMD.contains(&name) && self.in_cmd_file());
+        if clears && self.last_code == 0 {
             self.errorlevel = 0;
         }
         Some(flow)
@@ -422,6 +433,11 @@ impl<H: Host> Interpreter<H> {
         let first = w.next();
         let is_b = first.as_deref().is_some_and(|f| f.eq_ignore_ascii_case("/b"));
         let code_text = if is_b { w.next() } else { first };
+        // A bare `EXIT /B` keeps ERRORLEVEL and, like running off the end, hands `cmd /c` the code
+        // of the command before it (recorded from cmd.exe).
+        if is_b && code_text.is_none() && self.in_batch() {
+            return Flow::Return;
+        }
         let code = code_text.map(|c| parse_int(&c).unwrap_or(0) as i32).unwrap_or(self.errorlevel);
         if is_b && self.in_batch() {
             self.errorlevel = code;
@@ -513,6 +529,9 @@ impl<H: Host> Interpreter<H> {
             }
             let many = paths.len() > 1;
             for p in paths {
+                if is_nul(&p) {
+                    continue;
+                }
                 match self.host.read_file(&p) {
                     Ok(data) => {
                         if many {
@@ -685,6 +704,9 @@ impl<H: Host> Interpreter<H> {
     fn sources(&self, pattern: &str) -> Vec<String> {
         let full = self.abs(pattern);
         let name = winpath::file_name(&full).to_string();
+        if is_nul(&full) {
+            return vec![full];
+        }
         if winpath::has_wildcard(&name) {
             let dir = winpath::parent(&full);
             return self.matching(&dir, &name, Some(false)).into_iter().map(|n| winpath::join(&dir, &n)).collect();
@@ -735,7 +757,13 @@ impl<H: Host> Interpreter<H> {
                     self.errln(io, "The file cannot be copied onto itself.");
                     continue;
                 }
-                if self.host.copy_file(f, &target).is_ok() {
+                let done = if is_nul(f) {
+                    // `copy nul x` makes an empty file.
+                    self.host.create_file(&target, false).is_ok()
+                } else {
+                    self.host.copy_file(f, &target).is_ok()
+                };
+                if done {
                     copied += 1;
                 }
             }

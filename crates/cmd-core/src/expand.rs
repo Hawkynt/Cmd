@@ -45,7 +45,7 @@ impl std::fmt::Display for InvalidTilde {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "The following usage of the path operator in batch-parameter substitution is invalid: {}\n\nFor valid formats type CALL /? or FOR /?",
+            "The following usage of the path operator in batch-parameter\nsubstitution is invalid: {}\n\n\nFor valid formats type CALL /? or FOR /?\nThe syntax of the command is incorrect.",
             self.usage
         )
     }
@@ -425,7 +425,8 @@ mod tests {
         assert_eq!(percent("%str:world=There%", true, &f), "Hello There");
         assert_eq!(percent("%str:*o=%", true, &f), " World");
         assert_eq!(percent("%str: =%", true, &f), "HelloWorld");
-        assert_eq!(percent("%nope:~1%", true, &f), "");
+        // cmd.exe drops only `%nope:` of an undefined variable; the rest stays.
+        assert_eq!(percent("%nope:~1%", true, &f), "~1");
     }
 
     #[test]

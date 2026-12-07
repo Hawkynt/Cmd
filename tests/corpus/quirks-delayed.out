@@ -5,7 +5,7 @@ pct=1 bang=2
 caret^ only
 caret with 2
 100% 2
-y=[a]
+y=[ab]
 z=[a!b]
 running 1
 running 3

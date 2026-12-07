@@ -225,9 +225,14 @@ Keywords are matched case-insensitively and only as whole words. The tree types 
 
 ### 5.3 ERRORLEVEL ✅
 
-Programs set ERRORLEVEL to their exit code. Built-ins set it to 1 on failure and leave it alone on
-success, except `VER` and `CALL` (reset to 0), `SETLOCAL` with arguments (0), and `EXIT /B n`. An
-unknown command sets 9009. In a `.cmd` file (not a `.bat`) `SET`, `PATH`, `PROMPT`, `ASSOC`,
+Programs set ERRORLEVEL to their exit code. Built-ins set it to 1 on failure. On success `MD`,
+`CD`, `TYPE`, `COPY`, `DEL`, `SETLOCAL`, `PUSHD`, `POPD`, `VERIFY`, `VER` and `CALL command` reset it
+to 0, while `ECHO`, `IF`, `FOR`, `SHIFT`, `GOTO`, `TITLE`, `SET /A`, `SET /P` and `CALL :label` leave
+it alone (recorded from cmd.exe); `EXIT /B n` sets it. `SET /A` errors set the message's id
+(*Divide by zero error.* 1073750993 and so on). An unknown command sets 9009; a missing `GOTO` label
+sets 1 and ends the batch file. A batch file that runs off its end makes `cmd /c x.bat` return its
+**last command's** code, not ERRORLEVEL (a final `ECHO` returns 0); a syntax error or an invalid `%~`
+ends it with 255. In a `.cmd` file (not a `.bat`) `SET`, `PATH`, `PROMPT`, `ASSOC`,
 `FTYPE`, `DPATH` and `APPEND` set ERRORLEVEL to 0 on success. On Unix a process exit
 status keeps only the low 8 bits (9009 → 49).
 
@@ -339,6 +344,17 @@ other dialect the name falls through to program lookup like any unknown command.
   `TEMP`/`TMP`, `USERPROFILE` (`C:\`), `HOMEDRIVE`/`HOMEPATH` (`C:`/`\`), `USERNAME`, `COMPUTERNAME`,
   and `OS` as `uname -s` names the system (`Linux`, `Darwin`, `FreeBSD`). Deliberate: a script that
   tests `"%OS%"=="Windows_NT"` takes its non-NT branch.
+- **Back to the calling shell.** On Windows a batch file runs inside the calling cmd.exe, so what it
+  `SET`s and where it `CD`s stays after it ends. A Unix shell gets the same with
+  `eval "$(cmd --shell-init bash)"` (also `zsh`, `sh`; fish: `cmd --shell-init fish | source`) in its
+  startup file: that defines a shell function `cmd` which runs the real binary with
+  `CMD_ENV_EXPORT=<file>` and then sources the file. With `CMD_ENV_EXPORT` set, `cmd` writes there,
+  when it ends, the shell commands that replay what changed against the environment it started
+  with: `export NAME='value'` for a variable set or changed, `unset NAME` for one removed (fish:
+  `set -gx` / `set -e`), and `cd 'dir'` when the current directory moved. `PATH` goes back in Unix
+  form; a drive path in a value stays as it is. Names a shell cannot hold (`spaced name`, `a-b`) and
+  the variables `cmd` filled in itself (above) are left out unless the batch file changed them.
+  `CMD_ENV_EXPORT_SHELL=fish` selects the fish syntax.
 - **Version.** Linux: `PRETTY_NAME` of `/etc/os-release` (else `NAME VERSION`, else `Linux`) and the
   kernel release; macOS: `sw_vers` product name and version and the Darwin release; other Unix:
   `uname -s` and `uname -r`.

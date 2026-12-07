@@ -8,3 +8,20 @@ a
 grouped1
 grouped2
 paren) closes-nothing
+a
+after-block
+%%
+^^
+"^^"
+&&
+x & echo after-caret-amp
+12
+;;;,,, leading
+semicolons-before-command
+indented-at
+double-at
+no-newline
+multiple   spaces    kept
+tab
+at-in-for
+(escaped)

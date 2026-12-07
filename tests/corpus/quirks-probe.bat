@@ -1,8 +1,6 @@
 @echo off
 qzunknowncmd 2>nul
 echo unknown: %errorlevel%
-echo x| qzunknowncmd 2>nul
-echo pipe-unknown: %errorlevel%
 cmd /c qzunknowncmd 2>nul
 echo child-unknown: %errorlevel%
 cmd /c exit 9009

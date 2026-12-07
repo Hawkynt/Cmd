@@ -4,7 +4,7 @@ ne
 ieq
 iequ
 a-lss-b
-B-not-gtr-a
+B-gtr-a
 iB-gtr-a
 label found
 [x] [%A]

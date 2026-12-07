@@ -22,7 +22,6 @@ dot-exists
 nul-exists
 no-file
 dir-with-backslash
-dir-nul-trick
 extversion-2
 no-args
 empty

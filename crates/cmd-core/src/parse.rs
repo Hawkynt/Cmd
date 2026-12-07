@@ -228,8 +228,9 @@ impl Parser {
             "if" => self.parse_if(),
             "for" => self.parse_for(),
             "rem" => {
+                let start = self.i;
                 self.skip_to_line_end();
-                Ok(Node::Empty)
+                Ok(Node::Rem(self.c[start..self.i].iter().collect::<String>().trim_end().to_string()))
             }
             _ => self.parse_simple(quiet),
         }
@@ -689,7 +690,7 @@ mod tests {
 
     #[test]
     fn rem_swallows_its_operators() {
-        assert_eq!(parse("rem a & echo b"), Node::Empty);
+        assert_eq!(parse("rem a & echo b"), Node::Rem("rem a & echo b".into()));
         assert_eq!(parse_line("(rem x)"), Err(ParseError::Incomplete));
     }
 
