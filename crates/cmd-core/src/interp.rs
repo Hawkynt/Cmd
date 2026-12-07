@@ -783,6 +783,12 @@ impl<H: Host> Interpreter<H> {
         let ext = |p: &str| winpath::split_ext(winpath::file_name(p)).1.to_ascii_lowercase();
         match found {
             None => false,
+            // Under COMMAND the applet runs whatever PATH holds (see `external`).
+            Some(_)
+                if self.dialect == Dialect::Command && crate::applets::lookup::<H>(&bare, self.dialect).is_some() =>
+            {
+                false
+            }
             Some(p) if crate::applets::lookup::<H>(&bare, self.dialect).is_some() => {
                 [".exe", ".com"].contains(&ext(&p).as_str())
             }
