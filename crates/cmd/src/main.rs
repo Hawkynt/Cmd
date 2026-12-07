@@ -106,7 +106,9 @@ fn run() -> i32 {
         i += 1;
     }
 
-    let drives = DriveMap::from_env(std::env::var("CMD_DRIVES").ok().as_deref());
+    let home = if cfg!(windows) { None } else { std::env::var_os("HOME").map(std::path::PathBuf::from) };
+    let media = if cfg!(windows) { Default::default() } else { drives::detect_media() };
+    let drives = DriveMap::new(home.as_deref(), &media, std::env::var("CMD_DRIVES").ok().as_deref());
     let cwd = std::env::current_dir().map(|p| drives.to_windows(&p)).unwrap_or_else(|_| "Z:\\".into());
     let env = initial_environment(&drives);
     let host = OsHost::new(drives);
