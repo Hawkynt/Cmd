@@ -200,8 +200,19 @@ Keywords are matched case-insensitively and only as whole words. The tree types 
 - `>`, `>>`, `<`, `n>`, `n>&m` are applied left to right. `NUL` discards, `CON` is the console.
   An unopenable target reports *The system cannot find the path specified.* and skips the command.
 - Each side of `a | b` runs as a child interpreter: changes to variables or the current directory
-  do not survive it. ⚠️ The left side runs to completion before the right side starts (its output
-  is buffered); a pipe between two programs does not stream yet.
+  do not survive it. ERRORLEVEL afterwards is the right side's.
+- **Pipes stream.** A side that is a program runs at the same time as the other side, joined by an
+  OS pipe. When the right side is a program it starts first and the left side, whatever it is,
+  writes into it as it runs. When only the left side is a program, the right side reads its output
+  as it is produced. In a chain of programs (`a | b | c`) all of them run at once. `FIND`,
+  `FINDSTR` and `MORE` read their input line by line, so their output appears as the input arrives
+  (`SORT` needs all of it first, as on Windows).
+- ⚠️ When both sides are internal (built-ins, applets, blocks, batch files), the left side runs
+  to completion first and its output is held in memory. cmd starts a child cmd for each such side;
+  this interpreter is one process.
+- When the reading side has gone, the left side reports *The process tried to write to a
+  nonexistent pipe.* once and stops. cmd keeps running it (an endless producer would never end); a
+  Unix shell ends it, and so does this.
 
 ### 5.3 ERRORLEVEL ⚠️
 
@@ -241,7 +252,9 @@ passed instead.
 | `PATH`, `PROMPT`, `TITLE`, `VER`, `VOL`, `CHCP`, `VERIFY`, `BREAK`, `CLS`, `COLOR`, `PAUSE` | ✅ | `VER` prints `Cmd [Version 10.0.19045] v<own version>` (COMMAND: `[Version 6.22]`), the shape scripts parse. `COLOR` is accepted and ignored; `CHCP` reports 65001. |
 | `DATE`, `TIME` | ⚠️ | `/T` and display only; the clock is never set. US format. |
 | `START` | ⚠️ | Runs the program without waiting (`/WAIT` waits); no new window. |
-| `ASSOC`, `FTYPE`, `MKLINK`, `DPATH` | ❌ | |
+| `ASSOC`, `FTYPE` | ⚠️ | List all, show one, set (`.ext=type`, `type=command`), delete (`.ext=`). Seeded with cmd's own types (`.bat=batfile`, `batfile="%1" %*`, …). ⚠️ There is no registry: changes last for the session and do not make a file runnable by name. An unknown extension reports *File association not found for extension .x* (ERRORLEVEL 1), an unknown type *File type 'x' not found or no open command associated with it.* (ERRORLEVEL 2). |
+| `MKLINK` | ✅ | Symbolic link to a file, `/D` to a directory, `/H` hard link, `/J` junction (a directory symlink on Unix). Reports *symbolic link created for l <<===>> t*, *Hardlink created for …*, *Junction created for …*. A relative target stays relative. An existing link name reports *Cannot create a file when that file already exists.*; a missing argument or unknown switch *The syntax of the command is incorrect.* Both set ERRORLEVEL 1. |
+| `DPATH` | ✅ | `PATH`'s twin for `%DPATH%`: shows it, sets it, clears it with `DPATH ;`. Nothing on Unix searches it. |
 
 Dynamic variables: `%CD%`, `%__CD__%`, `%DATE%`, `%TIME%`, `%RANDOM%`, `%ERRORLEVEL%`,
 `%CMDEXTVERSION%`, `%CMDCMDLINE%`, `%HIGHESTNUMANODENUMBER%`. A defined variable of the same name
@@ -261,7 +274,11 @@ without `.exe`) the applet runs, unless a real `.exe`/`.com`/`.bat`/`.cmd` of th
 | `MORE` | ⚠️ | Passes text through; no paging. |
 | `WHERE` | ⚠️ | Current directory and `PATH`; no `/R`. |
 | `TIMEOUT` | ⚠️ | `/T n`, `/NOBREAK`; a key press does not cut it short. |
-| `CHOICE`, `XCOPY`, `ROBOCOPY`, `TASKLIST`, `PING` | ❌ | |
+| `CHOICE` | ✅ | `/C` choices (default `YN`), `/N`, `/CS`, `/T n /D c`, `/M text`. Prints `text [Y,N]?` and the key taken. On a Unix terminal a key is read without Enter; redirected input is read character by character, refusing characters that are not choices with a beep (BEL). ERRORLEVEL is the 1-based index of the choice, 255 on a bad switch or at end of input. |
+| `XCOPY` | ⚠️ | `/S /E /I /Q /F /L /Y /-Y /C /H /T`; prints each source path and `n File(s) copied` (`/L`: `n File(s)`). Asks *Overwrite x (Yes/No/All)?* unless `/Y` or `COPYCMD=/Y`, and *Does x specify a file name or directory name on the target (F = file, D = directory)?* for a new target without `/I`. ERRORLEVEL 0 copied, 1 nothing to copy, 4 *File not found - x*. ⚠️ `/D /U /M /A /EXCLUDE` not yet. |
+| `ROBOCOPY` | ⚠️ | `src dst [file …]`, `/S /E /MIR /PURGE /MOV /MOVE /L /XF /XD /NJH /NJS /NFL /NDL /NP`; `/R /W /MT /Z /B /NS /NC /FP /TEE /LOG:` accepted. Copies files that are new or differ in size or time. The exit code is robocopy's bit mask: 1 copied, 2 extra files at the destination, 8 failures, 16 fatal (no source). ⚠️ The job header and summary are shorter than robocopy's. |
+| `TASKLIST` | ⚠️ | `/FO TABLE|LIST|CSV`, `/NH`, `/FI "IMAGENAME eq|ne x"`, `/FI "PID eq|ne n"`; an image name matches with or without `.exe`. No match prints *INFO: No tasks are running which match the specified criteria.* Linux reads `/proc`, macOS asks `ps`. ⚠️ Session columns are always `Console` / `1`. |
+| `PING` | ⚠️ | `-n count`, `-w ms`, `-l size`, `-4`, `-6`. Loopback targets (`127.x.x.x`, `::1`, `localhost`, the computer name) are answered in-process in cmd.exe's format with one second between echoes, so `ping -n 6 127.0.0.1 >nul` waits five seconds as on Windows. Any other target goes to the system `ping` as `-c count -s size [-4] [-6]`; its output is passed through and its exit code (0 when a reply came) kept. ⚠️ `-w` only applies to loopback targets. |
 
 ## 8. The host on Unix
 
@@ -278,6 +295,10 @@ without `.exe`) the applet runs, unless a real `.exe`/`.com`/`.bat`/`.cmd` of th
 - **Windows programs.** A `.exe`/`.com` is started through `CMD_EXE_RUNNER` (e.g. `wine`) when that
   variable is set; otherwise it is reported as not runnable.
 - **Line endings.** Output uses LF; on Windows CRLF.
+- **Pipes and children.** The host provides OS pipes and starts programs without waiting for them,
+  so both sides of a pipe run concurrently (§5.2).
+- **Links and processes.** `MKLINK` makes POSIX symbolic or hard links; `TASKLIST` reads `/proc`
+  (Linux) or `ps` (macOS).
 
 ## 9. Conformance corpus
 
