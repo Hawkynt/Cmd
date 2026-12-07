@@ -176,6 +176,9 @@ impl Host for FakeHost {
     fn random(&mut self) -> u32 {
         4
     }
+    fn os_version(&self) -> OsVersion {
+        OsVersion { name: "Ubuntu 24.04.1 LTS".into(), version: "6.8.0-49-generic".into() }
+    }
 }
 
 fn given() -> FakeHost {
@@ -284,6 +287,20 @@ fn command_com_has_no_extensions() {
     i.run_batch("C:\\tools\\script.bat", "script", "");
     assert!(host.stderr().starts_with("'setlocal' is not recognized"));
     assert_eq!(host.stdout(), "[]\n");
+}
+
+// Given a host running Ubuntu, VER names it in cmd's shape, so the usual
+// `for /f "tokens=2 delims=[]"` idiom still finds the version; COMMAND.COM drops the brackets.
+#[test]
+fn ver_names_the_host_operating_system() {
+    let host = given();
+    let mut i = interpreter(&host, Options::default());
+    i.run_line("ver");
+    i.run_line("for /f \"tokens=2 delims=[]\" %v in ('ver') do @echo %v");
+    assert_eq!(host.stdout(), "\nUbuntu 24.04.1 LTS [Version 6.8.0-49-generic]\nVersion 6.8.0-49-generic\n");
+    let command = given();
+    interpreter(&command, Options { dialect: Dialect::Command, ..Options::default() }).run_line("ver");
+    assert_eq!(command.stdout(), "\nUbuntu 24.04.1 LTS Version 6.8.0-49-generic\n");
 }
 
 #[test]

@@ -4,6 +4,7 @@
 mod drives;
 mod keys;
 mod os_host;
+mod os_version;
 mod processes;
 
 use std::path::Path;
@@ -169,7 +170,7 @@ fn initial_environment(drives: &DriveMap) -> Environment {
     let tmp = env.get("TMPDIR").map(str::to_string).unwrap_or_else(|| "/tmp".into());
     let user = env.get("USER").map(str::to_string);
     let mut defaults: Vec<(&str, String)> = vec![
-        ("OS", "Windows_NT".into()),
+        ("OS", os_version::os_variable()),
         ("TEMP", win(&tmp)),
         ("TMP", win(&tmp)),
         ("PATHEXT", ".COM;.EXE;.BAT;.CMD".into()),

@@ -26,6 +26,15 @@ pub struct DirEntry {
     pub info: FileInfo,
 }
 
+/// The operating system the host runs on, as `VER` names it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OsVersion {
+    /// The product or distribution: `Microsoft Windows`, `Ubuntu 24.04.1 LTS`, `macOS 15.1`.
+    pub name: String,
+    /// The version in the brackets: Windows' build, the kernel release elsewhere.
+    pub version: String,
+}
+
 /// A broken-down local timestamp; ordered by time (the weekday follows from the date).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct LocalTime {
@@ -212,6 +221,10 @@ pub trait Host {
 
     fn now(&self) -> LocalTime;
     fn random(&mut self) -> u32;
+    /// The operating system (`VER`, `$V`).
+    fn os_version(&self) -> OsVersion {
+        OsVersion { name: "Microsoft Windows".into(), version: "10.0.19045".into() }
+    }
     /// The line ending the console expects.
     fn newline(&self) -> &'static str {
         "\n"
