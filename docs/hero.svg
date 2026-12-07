@@ -25,6 +25,6 @@
 <text x="28" y="420" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace" font-size="16" fill="#c9d1d9" xml:space="preserve">  4 squared, running total 30</text>
 <text x="28" y="442" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace" font-size="16" fill="#c9d1d9" xml:space="preserve">The answer is 42.</text>
 <text x="28" y="464" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace" font-size="16" fill="#c9d1d9" xml:space="preserve"></text>
-<text x="28" y="486" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace" font-size="16" fill="#c9d1d9" xml:space="preserve">Ubuntu 26.04.1 LTS [Version 7.0.0-1020-azure]</text>
+<text x="28" y="486" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace" font-size="16" fill="#c9d1d9" xml:space="preserve">Ubuntu 26.04.1 LTS [Version 7.0.0-1018-aws]</text>
 <text x="28" y="508" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace" font-size="16" fill="#7ee787" xml:space="preserve"><tspan fill="#7ee787">$</tspan><tspan fill="#e6edf3"> </tspan></text>
 </svg>
