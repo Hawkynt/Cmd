@@ -39,7 +39,8 @@ jobs:
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test --all
       - name: The corpus under Windows' own cmd.exe (the ground truth)
-        if: matrix.os == 'windows-latest'
+        # Also after a red fast tier: cmd.exe's own answers are what tells who is wrong.
+        if: (success() || failure()) && matrix.os == 'windows-latest'
         env:
           CORPUS_RECORD: ${{ runner.temp }}/corpus-record
         run: cargo test --test corpus -- --ignored corpus_agrees_with_windows_cmd

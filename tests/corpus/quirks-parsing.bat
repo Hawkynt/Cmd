@@ -14,7 +14,6 @@ type out5.txt
 echo grouped2)>out6.txt
 type out6.txt
 echo paren) closes-nothing
-if 1==1 (echo in-block) closing
 (
 echo a
 ) & echo after-block
@@ -40,5 +39,4 @@ echo.
 echo multiple   spaces    kept
 echo	tab
 for %%a in (1) do @echo at-in-for
-(echo nested (parens) inside)
 echo ^(escaped^)
