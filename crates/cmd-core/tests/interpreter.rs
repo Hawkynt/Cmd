@@ -23,6 +23,9 @@ struct World {
     processes: Vec<ProcessInfo>,
     /// Drives that exist but hold no reachable medium.
     not_ready: Vec<char>,
+    /// Lines the console answers with.
+    lines: Vec<String>,
+    killed: Vec<(u32, bool)>,
 }
 
 #[derive(Clone, Default)]
@@ -83,7 +86,8 @@ impl Host for FakeHost {
         if err { w.stderr.extend_from_slice(data) } else { w.stdout.extend_from_slice(data) }
     }
     fn console_read_line(&mut self) -> Option<String> {
-        None
+        let mut w = self.0.borrow_mut();
+        if w.lines.is_empty() { None } else { Some(w.lines.remove(0)) }
     }
     fn metadata(&self, path: &str) -> Option<FileInfo> {
         let w = self.0.borrow();
@@ -186,6 +190,13 @@ impl Host for FakeHost {
             Some(m) if m.is_dir => DriveState::Ready,
             _ => DriveState::Missing,
         }
+    }
+    fn memory(&self) -> Option<MemoryInfo> {
+        Some(MemoryInfo { total_kib: 16384, available_kib: 14272 })
+    }
+    fn kill(&mut self, pid: u32, force: bool) -> io::Result<()> {
+        self.0.borrow_mut().killed.push((pid, force));
+        Ok(())
     }
     fn os_version(&self) -> OsVersion {
         OsVersion { name: "Ubuntu 24.04.1 LTS".into(), version: "6.8.0-49-generic".into() }
@@ -411,8 +422,8 @@ fn mklink_creates_each_kind_of_link() {
 fn tasklist_filters_and_formats_the_host_processes() {
     let host = given();
     host.0.borrow_mut().processes = vec![
-        ProcessInfo { name: "bash".into(), pid: 7, memory_kib: 4096 },
-        ProcessInfo { name: "cmd".into(), pid: 42, memory_kib: 12345 },
+        ProcessInfo { name: "bash".into(), pid: 7, memory_kib: 4096, parent: 1 },
+        ProcessInfo { name: "cmd".into(), pid: 42, memory_kib: 12345, parent: 7 },
     ];
     let mut cmd = interpreter(&host, Options::default());
     cmd.run_line("tasklist /fi \"imagename eq cmd.exe\"");
@@ -447,4 +458,44 @@ fn xcopy_asks_before_overwriting() {
     assert_eq!(host.stdout(), "Overwrite C:\\work\\out\\a.txt (Yes/No/All)? n\n0 File(s) copied\n");
     cmd.run_line("echo y| xcopy a.txt out >nul");
     assert_eq!(host.0.borrow().files["C:\\WORK\\OUT\\A.TXT"].1.as_deref(), Some(&b"new"[..]));
+}
+
+// MEM and DELTREE are COMMAND.COM's; cmd does not know MEM.
+#[test]
+fn dos_tools_belong_to_command_com() {
+    let host = given();
+    host.dir("C:\\work\\old").file("C:\\work\\old\\a.txt", "x").dir("C:\\work\\old\\sub");
+    let mut d = interpreter(&host, Options { dialect: Dialect::Command, ..Options::default() });
+    d.run_line("deltree /y old");
+    assert!(host.0.borrow().files.keys().all(|k| !k.contains("OLD")));
+    d.run_line("mem");
+    let out = host.stdout();
+    assert!(out.starts_with("Deleting old...\n\nMemory Type        Total  =   Used  +   Free\n"));
+    assert!(out.contains("Extended (XMS)    15,360K    1,088K   14,272K\n"));
+    let cmd = given();
+    interpreter(&cmd, Options::default()).run_line("mem");
+    assert!(cmd.stderr().starts_with("'mem' is not recognized"));
+}
+
+// TASKKILL asks a process to end, or forces it with /F; a name nobody runs is an error (128).
+#[test]
+fn taskkill_ends_processes_by_number_and_name() {
+    let host = given();
+    host.0.borrow_mut().processes = vec![
+        ProcessInfo { name: "notepad".into(), pid: 41, memory_kib: 1, parent: 1 },
+        ProcessInfo { name: "child".into(), pid: 42, memory_kib: 1, parent: 41 },
+    ];
+    let mut i = interpreter(&host, Options::default());
+    i.run_line("taskkill /pid 42");
+    i.run_line("taskkill /f /t /im notepad.exe");
+    let code = i.run_line("taskkill /im calc.exe");
+    assert_eq!(host.0.borrow().killed, vec![(42, false), (42, true), (41, true)]);
+    assert_eq!(
+        host.stdout(),
+        "SUCCESS: Sent termination signal to the process with PID 42.\n\
+         SUCCESS: The process with PID 42 (child process of PID 41) has been terminated.\n\
+         SUCCESS: The process \"notepad.exe\" with PID 41 has been terminated.\n"
+    );
+    assert_eq!(host.stderr(), "ERROR: The process \"calc.exe\" not found.\n");
+    assert_eq!(code, 128);
 }

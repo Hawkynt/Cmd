@@ -7,6 +7,7 @@
 pub mod argv;
 pub mod arith;
 pub mod ast;
+pub mod dns;
 pub mod env;
 pub mod expand;
 pub mod host;

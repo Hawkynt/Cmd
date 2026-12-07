@@ -1,12 +1,14 @@
 //! `cmd`: the command line of cmd.exe, plus `cmd script.bat args…` for running a batch file
 //! directly. Started as `command` (or `command.com`) it behaves like COMMAND.COM.
 
+mod dosattrib;
 mod drives;
 mod keys;
 mod media;
 mod os_host;
 mod os_version;
 mod processes;
+mod sysinfo;
 mod volumes;
 
 use std::path::Path;
@@ -110,8 +112,10 @@ fn run() -> i32 {
 
     let home = if cfg!(windows) { None } else { std::env::var_os("HOME").map(std::path::PathBuf::from) };
     let media = if cfg!(windows) { Default::default() } else { media::detect_media() };
-    let drives =
-        DriveMap::new(home.as_deref(), &media, std::env::var("CMD_DRIVES").ok().as_deref(), Box::new(media::System));
+    // Windows has real drive letters: nothing to mount there.
+    let mounter: Box<dyn media::Mounter> =
+        if cfg!(windows) { Box::new(media::Nothing) } else { Box::new(media::System) };
+    let drives = DriveMap::new(home.as_deref(), &media, std::env::var("CMD_DRIVES").ok().as_deref(), mounter);
     let cwd = std::env::current_dir().map(|p| drives.to_windows(&p)).unwrap_or_else(|_| "Z:\\".into());
     let env = initial_environment(&drives);
     let host = OsHost::new(drives);

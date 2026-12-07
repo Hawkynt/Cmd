@@ -13,6 +13,8 @@ pub struct FileInfo {
     pub size: u64,
     pub readonly: bool,
     pub hidden: bool,
+    pub system: bool,
+    pub archive: bool,
     /// Runnable as a native program without an extension (a Unix executable bit).
     pub executable: bool,
     /// Last modification, local time.
@@ -24,6 +26,62 @@ pub struct FileInfo {
 pub struct DirEntry {
     pub name: String,
     pub info: FileInfo,
+}
+
+/// The DOS attributes `ATTRIB` changes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Attributes {
+    pub readonly: bool,
+    pub hidden: bool,
+    pub system: bool,
+    pub archive: bool,
+}
+
+/// The host's memory (`MEM`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MemoryInfo {
+    pub total_kib: u64,
+    pub available_kib: u64,
+}
+
+/// One network adapter (`IPCONFIG`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Interface {
+    /// `eth0`, `wlan0`, `enp3s0`.
+    pub name: String,
+    /// What the hardware calls itself; the name when unknown.
+    pub description: String,
+    pub mac: Option<[u8; 6]>,
+    pub up: bool,
+    pub wireless: bool,
+    pub loopback: bool,
+    pub ipv4: Vec<(std::net::Ipv4Addr, u8)>,
+    /// Address, prefix length, scope (interface index for a link-local address, else 0).
+    pub ipv6: Vec<(std::net::Ipv6Addr, u8, u32)>,
+    pub gateways: Vec<std::net::IpAddr>,
+    pub dhcp: bool,
+}
+
+/// The host's network configuration (`IPCONFIG`, `NSLOOKUP`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NetworkInfo {
+    pub host_name: String,
+    /// The DNS search domain.
+    pub domain: Option<String>,
+    pub dns_servers: Vec<std::net::IpAddr>,
+    pub interfaces: Vec<Interface>,
+}
+
+/// A socket (`NETSTAT`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Connection {
+    pub udp: bool,
+    pub local: std::net::SocketAddr,
+    /// `None` for an unconnected UDP socket.
+    pub remote: Option<std::net::SocketAddr>,
+    /// TCP only: `LISTENING`, `ESTABLISHED`, … in cmd.exe's words.
+    pub state: String,
+    pub pid: Option<u32>,
 }
 
 /// Whether a drive can be used right now.
@@ -149,6 +207,8 @@ pub struct ProcessInfo {
     pub pid: u32,
     /// Resident memory in KiB.
     pub memory_kib: u64,
+    /// The parent's PID; 0 when unknown.
+    pub parent: u32,
 }
 
 /// The result of waiting for one key.
@@ -327,6 +387,36 @@ pub trait Host {
     }
     /// `MOUNTVOL X: \\?\Volume{…}\`: gives a volume a letter, mounting it when needed.
     fn assign_volume(&mut self, _drive: char, _volume: &str) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
+    /// Changes a file's DOS attributes.
+    fn set_attributes(&mut self, _path: &str, _attributes: Attributes) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+    /// The host's memory.
+    fn memory(&self) -> Option<MemoryInfo> {
+        None
+    }
+    /// The host's network configuration.
+    fn network(&self) -> Option<NetworkInfo> {
+        None
+    }
+    /// The host's sockets.
+    fn connections(&self) -> Vec<Connection> {
+        Vec::new()
+    }
+    /// Sends one UDP datagram and returns the first answer (`NSLOOKUP`'s DNS queries).
+    fn udp_exchange(
+        &mut self,
+        _server: std::net::SocketAddr,
+        _request: &[u8],
+        _timeout_ms: u64,
+    ) -> io::Result<Vec<u8>> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+    /// Ends a process: asks it to (`force` false, SIGTERM) or kills it (SIGKILL).
+    fn kill(&mut self, _pid: u32, _force: bool) -> io::Result<()> {
         Err(io::ErrorKind::Unsupported.into())
     }
 

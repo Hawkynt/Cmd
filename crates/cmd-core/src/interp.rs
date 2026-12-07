@@ -684,7 +684,9 @@ impl<H: Host> Interpreter<H> {
         let ext = |p: &str| winpath::split_ext(winpath::file_name(p)).1.to_ascii_lowercase();
         match found {
             None => false,
-            Some(p) if crate::applets::lookup::<H>(&bare).is_some() => [".exe", ".com"].contains(&ext(&p).as_str()),
+            Some(p) if crate::applets::lookup::<H>(&bare, self.dialect).is_some() => {
+                [".exe", ".com"].contains(&ext(&p).as_str())
+            }
             Some(p) => ![".bat", ".cmd"].contains(&ext(&p).as_str()),
         }
     }
@@ -1003,7 +1005,7 @@ impl<H: Host> Interpreter<H> {
             let ext = winpath::split_ext(winpath::file_name(p)).1.to_ascii_lowercase();
             [".exe", ".com", ".bat", ".cmd"].contains(&ext.as_str())
         };
-        let applet = crate::applets::lookup(&bare);
+        let applet = crate::applets::lookup(&bare, self.dialect);
         if let Some(applet) = applet {
             if !found.as_deref().is_some_and(windows_ext) {
                 return applet(self, rest, io);

@@ -133,9 +133,19 @@ impl<H: Host> Interpreter<H> {
                 self.ok()
             }
             "VOL" => {
-                let drive = winpath::drive_of(self.cwd()).unwrap_or('C');
-                self.outln(io, &format!(" Volume in drive {drive} has no label."));
-                self.outln(io, " Volume Serial Number is 0000-0000");
+                let arg = rest.trim().trim_end_matches('\\');
+                let drive = match arg.as_bytes() {
+                    [] => winpath::drive_of(self.cwd()).unwrap_or('C'),
+                    [d, b':'] if d.is_ascii_alphabetic() => d.to_ascii_uppercase() as char,
+                    _ => return Some(self.fail(io, "The syntax of the command is incorrect.")),
+                };
+                if !self.drive_usable(drive, io) {
+                    return Some(Flow::Next);
+                }
+                let volume = self.host.volume(drive).unwrap_or_default();
+                for line in crate::applets::volume_lines(drive, &volume, " ") {
+                    self.outln(io, &line);
+                }
                 self.ok()
             }
             "TITLE" => {

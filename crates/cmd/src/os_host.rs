@@ -175,11 +175,14 @@ fn info(path: &Path, meta: &fs::Metadata) -> FileInfo {
     #[cfg(not(unix))]
     let executable = false;
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let (hidden, system, archive) = crate::dosattrib::read(path, meta.is_dir());
     FileInfo {
         is_dir: meta.is_dir(),
         size: meta.len(),
         readonly: meta.permissions().readonly(),
-        hidden: name.starts_with('.') && name != "." && name != "..",
+        hidden: hidden && name != "." && name != "..",
+        system,
+        archive,
         executable,
         modified: meta.modified().ok().map(|m| local_time(m.into())),
     }
@@ -355,6 +358,59 @@ impl Host for OsHost {
 
     fn os_version(&self) -> cmd_core::host::OsVersion {
         crate::os_version::current()
+    }
+
+    fn set_attributes(&mut self, path: &str, attributes: Attributes) -> io::Result<()> {
+        crate::dosattrib::write(&self.host_path(path)?, &attributes)
+    }
+
+    fn memory(&self) -> Option<MemoryInfo> {
+        crate::sysinfo::memory()
+    }
+
+    fn network(&self) -> Option<NetworkInfo> {
+        crate::sysinfo::network()
+    }
+
+    fn connections(&self) -> Vec<Connection> {
+        crate::sysinfo::connections()
+    }
+
+    fn udp_exchange(&mut self, server: std::net::SocketAddr, request: &[u8], timeout_ms: u64) -> io::Result<Vec<u8>> {
+        let local = if server.is_ipv6() {
+            std::net::SocketAddr::from((std::net::Ipv6Addr::UNSPECIFIED, 0))
+        } else {
+            std::net::SocketAddr::from((std::net::Ipv4Addr::UNSPECIFIED, 0))
+        };
+        let socket = std::net::UdpSocket::bind(local)?;
+        socket.set_read_timeout(Some(std::time::Duration::from_millis(timeout_ms.max(1))))?;
+        socket.send_to(request, server)?;
+        let mut buffer = vec![0u8; 4096];
+        loop {
+            let (n, from) = socket.recv_from(&mut buffer)?;
+            if from.ip() == server.ip() {
+                buffer.truncate(n);
+                return Ok(buffer);
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    fn kill(&mut self, pid: u32, force: bool) -> io::Result<()> {
+        let signal = if force { libc::SIGKILL } else { libc::SIGTERM };
+        // SAFETY: kill(2) takes plain integers and touches no memory of ours.
+        if unsafe { libc::kill(pid as libc::pid_t, signal) } == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+    }
+
+    #[cfg(windows)]
+    fn kill(&mut self, pid: u32, force: bool) -> io::Result<()> {
+        let mut command = Command::new("taskkill.exe");
+        command.args(["/PID", &pid.to_string()]);
+        if force {
+            command.arg("/F");
+        }
+        let status = command.stdout(Stdio::null()).stderr(Stdio::null()).status()?;
+        if status.success() { Ok(()) } else { Err(io::ErrorKind::PermissionDenied.into()) }
     }
 
     fn drive_state(&mut self, drive: char) -> DriveState {

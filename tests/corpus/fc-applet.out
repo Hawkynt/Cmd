@@ -1,0 +1,18 @@
+Comparing files a.txt and c.txt
+FC: no differences encountered
+
+same=0
+Comparing files a.txt and b.txt
+***** a.txt
+alpha
+beta
+gamma
+***** b.txt
+alpha
+BETA
+gamma
+*****
+
+differ=1
+nocase=0
+missing=2
