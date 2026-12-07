@@ -6,6 +6,8 @@ mod dosattrib;
 mod drives;
 mod formatting;
 mod keys;
+// The Windows console edits lines itself.
+#[cfg(unix)]
 mod lineedit;
 mod media;
 mod mkfs;

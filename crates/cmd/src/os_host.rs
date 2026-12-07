@@ -74,6 +74,7 @@ pub struct OsHost {
     /// The medium `FORMAT` is working on.
     formatting: Option<crate::formatting::Target>,
     /// The interactive prompt's line editor and history.
+    #[cfg(unix)]
     editor: crate::lineedit::Editor,
 }
 
@@ -86,10 +87,12 @@ impl OsHost {
             children: HashMap::new(),
             next_child: 1,
             formatting: None,
+            #[cfg(unix)]
             editor: Default::default(),
         }
     }
 
+    #[cfg(unix)]
     /// The names a word at the prompt can become: entries of its folder (relative to `cwd`) whose
     /// names start with its last part, case-insensitively, in name order, with the folder part kept.
     fn completions(&self, cwd: &str, word: &str) -> Vec<String> {
@@ -251,6 +254,7 @@ impl Host for OsHost {
         self.console_read_line()
     }
 
+    #[cfg(unix)]
     fn console_history(&self) -> Vec<String> {
         self.editor.history.clone()
     }
