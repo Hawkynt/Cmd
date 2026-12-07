@@ -52,11 +52,18 @@ arguments for native programs, and provides the handful of Windows console tools
 - **The file commands** — `DIR`, `COPY`, `MOVE`, `REN`, `DEL`, `MD`, `RD`, `TYPE`, `CD`, `PUSHD`,
   `MKLINK`, plus `XCOPY` and `ROBOCOPY`.
 - **The Windows tools batch files lean on** — `FIND`, `FINDSTR`, `SORT`, `MORE`, `WHERE`,
-  `TIMEOUT`, `CHOICE`, `TASKLIST`, and `PING`, whose loopback answers keep the
-  `ping -n 6 127.0.0.1 >nul` wait at five seconds.
+  `TIMEOUT`, `CHOICE`, `ATTRIB`, `FC`, `TREE`, `TASKLIST`, `TASKKILL`, and `PING`, whose loopback
+  answers keep the `ping -n 6 127.0.0.1 >nul` wait at five seconds.
+- **Network tools** — `HOSTNAME`, `WHOAMI`, `IPCONFIG`, `NETSTAT` and `NSLOOKUP` (its own DNS
+  client), in cmd.exe's layout.
+- **Drives and media** — `SUBST`, `MOUNTVOL`, `LABEL`, `VOL`; `FORMAT` makes any file system the
+  host has an `mkfs.*` tool for on a USB stick, SD card, floppy or disk image; `SYS` makes one
+  bootable with `syslinux`.
 - **Linux-ready** — drive letters, case-insensitive paths, `#!/usr/bin/env cmd` shebangs, argument
   translation for native programs, `CMD_EXE_RUNNER=wine` for the odd `.exe`.
-- **COMMAND.COM** — start it as `command` and extensions are off, as in DOS.
+- **COMMAND.COM** — start it as `command` and extensions are off, as in DOS; `MEM`, `JOIN`,
+  `DELTREE` and `LH` are there, and `command /p` boots from `CONFIG.SYS` with its startup menu
+  (`MENUITEM`, `SUBMENU`, `MENUDEFAULT`, `INCLUDE`, `%CONFIG%`) into `AUTOEXEC.BAT`.
 
 ## 🧩 Support matrix
 
@@ -70,7 +77,10 @@ The full rule-by-rule list is [`docs/SPEC.md`](docs/SPEC.md); this is the summar
 | Redirection | ✅ | | [redirection](https://learn.microsoft.com/previous-versions/windows/it-pro/windows-xp/bb490982(v=technet.10)) |
 | Pipes | ⚠️ | programs stream; two internal sides run one after the other | |
 | Internal commands | ⚠️ | `DIR` and `COPY` partial; `ASSOC`/`FTYPE` last for the session | [commands](https://learn.microsoft.com/windows-server/administration/windows-commands/windows-commands) |
-| Applets (`find`, `findstr`, `sort`, `more`, `where`, `timeout`, `choice`, `xcopy`, `robocopy`, `tasklist`, `ping`) | ⚠️ | common switches | |
+| Applets (`find`, `findstr`, `sort`, `more`, `where`, `timeout`, `choice`, `xcopy`, `robocopy`, `attrib`, `fc`, `tree`, `tasklist`, `taskkill`, `ping`) | ⚠️ | common switches | |
+| Network tools (`hostname`, `whoami`, `ipconfig`, `netstat`, `nslookup`) | ⚠️ | Linux reads `/proc` and `/sys`; `nslookup` is non-interactive | [ipconfig](https://learn.microsoft.com/windows-server/administration/windows-commands/ipconfig) |
+| Media (`format`, `sys`, `label`, `vol`, `subst`, `join`, `mountvol`) | ⚠️ | removable media and disk images only; `SUBST`/`JOIN` last for the session | [format](https://learn.microsoft.com/windows-server/administration/windows-commands/format) |
+| COMMAND.COM (`mem`, `deltree`, `lh`, `CONFIG.SYS` menu) | ⚠️ | `MEM` shows a fixed DOS memory layout | |
 | ECHO ON command echo | ⚠️ | shows the expanded line, not cmd's re-rendering | |
 | OEM code pages | — | input is UTF-8 or Latin-1 | |
 
@@ -118,8 +128,10 @@ starting with `#!/usr/bin/env cmd` runs directly once it is executable.
 | --- | --- |
 | `CMD_DRIVES` | Extra or replaced drive letters: `C=/home/me/c;E=/mnt/data`. By default `C:` is `$HOME`, `Z:` is `/`, `A:`/`B:`/`D:` the first mounted floppy, portable disk and optical disc. |
 | `CMD_EXE_RUNNER` | Program that runs Windows `.exe`/`.com` files, e.g. `wine`. |
+| `CMD_CONFIG` | The `CONFIG.SYS` that `/P` boots from (default `C:\CONFIG.SYS`, `AUTOEXEC.BAT` beside it). |
+| `CMD_SYS_SOURCE` | The folder whose files `SYS X:` copies onto the medium. |
 
-Switches follow cmd: `/C`, `/K`, `/Q`, `/E:ON|OFF`, `/V:ON|OFF`.
+Switches follow cmd: `/C`, `/K`, `/Q`, `/E:ON|OFF`, `/V:ON|OFF`, plus `/P` to boot like MS-DOS 6.
 
 ## 🏗️ Architecture
 
