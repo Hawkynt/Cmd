@@ -71,12 +71,14 @@ pub struct OsHost {
     rng: u64,
     children: HashMap<ChildId, Running>,
     next_child: ChildId,
+    /// The medium `FORMAT` is working on.
+    formatting: Option<crate::formatting::Target>,
 }
 
 impl OsHost {
     pub fn new(drives: DriveMap) -> Self {
         let seed = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(1);
-        Self { drives, rng: seed | 1, children: HashMap::new(), next_child: 1 }
+        Self { drives, rng: seed | 1, children: HashMap::new(), next_child: 1, formatting: None }
     }
 
     fn host_path(&self, win: &str) -> io::Result<PathBuf> {
@@ -411,6 +413,37 @@ impl Host for OsHost {
         }
         let status = command.stdout(Stdio::null()).stderr(Stdio::null()).status()?;
         if status.success() { Ok(()) } else { Err(io::ErrorKind::PermissionDenied.into()) }
+    }
+
+    fn file_systems(&self) -> Vec<String> {
+        crate::mkfs::names(&crate::mkfs::tools())
+    }
+
+    fn format_prepare(&mut self, drive: char, floppy_bytes: Option<u64>) -> io::Result<FormatTarget> {
+        let target = crate::formatting::prepare(&self.drives, drive, floppy_bytes)?;
+        let result = FormatTarget { size: target.size(), image: target.is_image() };
+        self.formatting = Some(target);
+        Ok(result)
+    }
+
+    fn format_erase(&mut self, _drive: char, offset: u64, len: u64) -> io::Result<()> {
+        let target = self.formatting.as_mut().ok_or(io::ErrorKind::InvalidInput)?;
+        crate::formatting::erase(target, offset, len)
+    }
+
+    fn format_make(&mut self, _drive: char, request: &FormatRequest) -> io::Result<Vec<u8>> {
+        let target = self.formatting.as_ref().ok_or(io::ErrorKind::InvalidInput)?;
+        crate::formatting::make(target, request)
+    }
+
+    fn format_finish(&mut self, _drive: char) {
+        if let Some(target) = self.formatting.take() {
+            crate::formatting::finish(&self.drives, target);
+        }
+    }
+
+    fn make_bootable(&mut self, drive: char) -> io::Result<()> {
+        crate::formatting::make_bootable(&self.drives, drive)
     }
 
     fn drive_state(&mut self, drive: char) -> DriveState {

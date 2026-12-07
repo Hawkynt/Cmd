@@ -84,6 +84,26 @@ pub struct Connection {
     pub pid: Option<u32>,
 }
 
+/// A medium about to be formatted.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FormatTarget {
+    /// Bytes.
+    pub size: u64,
+    /// A disk image rather than a device.
+    pub image: bool,
+}
+
+/// What `FORMAT` asks the host to make.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FormatRequest {
+    /// Upper case, one of [`Host::file_systems`]; `None` lets the size decide.
+    pub file_system: Option<String>,
+    pub label: Option<String>,
+    pub serial: u32,
+    /// Bytes per allocation unit (`/A:`).
+    pub cluster: Option<u32>,
+}
+
 /// Whether a drive can be used right now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DriveState {
@@ -417,6 +437,30 @@ pub trait Host {
     }
     /// Ends a process: asks it to (`force` false, SIGTERM) or kills it (SIGKILL).
     fn kill(&mut self, _pid: u32, _force: bool) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+    /// The file systems `FORMAT` can make, upper case: the Windows names it maps (`FAT`, `FAT32`,
+    /// `EXFAT`, `NTFS`) when their tools are there, and every other `mkfs.*` the host has (`EXT4`, …).
+    fn file_systems(&self) -> Vec<String> {
+        Vec::new()
+    }
+    /// Gets a removable medium or disk image ready for `FORMAT`: unmounted, and for an image of
+    /// `floppy_bytes` created or resized. `InvalidInput`: the drive is neither.
+    fn format_prepare(&mut self, _drive: char, _floppy_bytes: Option<u64>) -> io::Result<FormatTarget> {
+        Err(io::ErrorKind::InvalidInput.into())
+    }
+    /// Writes zeros over `len` bytes of the prepared medium from `offset` (a full format).
+    fn format_erase(&mut self, _drive: char, _offset: u64, _len: u64) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+    /// Makes the file system; returns the new boot sector.
+    fn format_make(&mut self, _drive: char, _request: &FormatRequest) -> io::Result<Vec<u8>> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+    /// Mounts the medium again after a format or `SYS`.
+    fn format_finish(&mut self, _drive: char) {}
+    /// Makes a removable medium or disk image bootable (`SYS`). `NotFound`: no boot loader tool.
+    fn make_bootable(&mut self, _drive: char) -> io::Result<()> {
         Err(io::ErrorKind::Unsupported.into())
     }
 

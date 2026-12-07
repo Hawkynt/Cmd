@@ -3,8 +3,10 @@
 
 mod dosattrib;
 mod drives;
+mod formatting;
 mod keys;
 mod media;
+mod mkfs;
 mod os_host;
 mod os_version;
 mod processes;

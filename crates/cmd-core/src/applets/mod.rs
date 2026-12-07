@@ -8,10 +8,12 @@ mod choice;
 mod deltree;
 mod drives;
 mod fc;
+mod format;
 mod mem;
 mod net;
 mod ping;
 mod robocopy;
+mod sys;
 mod taskkill;
 mod tasklist;
 mod tree;
@@ -40,6 +42,8 @@ pub fn lookup<H: Host>(name: &str, dialect: Dialect) -> Option<Applet<H>> {
         "attrib" => Some(attrib::attrib),
         "tree" => Some(tree::tree),
         "fc" => Some(fc::fc),
+        "format" => Some(format::format),
+        "sys" => Some(sys::sys),
         _ => None,
     };
     both.or(match dialect {

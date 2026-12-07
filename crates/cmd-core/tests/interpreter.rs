@@ -25,6 +25,10 @@ struct World {
     not_ready: Vec<char>,
     /// Lines the console answers with.
     lines: Vec<String>,
+    /// `FORMAT`: the drive that may be formatted, and the (file system, label, serial) asked for.
+    formattable: Option<char>,
+    formats: Vec<(String, Option<String>, u32)>,
+    erased: u64,
     killed: Vec<(u32, bool)>,
 }
 
@@ -197,6 +201,43 @@ impl Host for FakeHost {
     fn kill(&mut self, pid: u32, force: bool) -> io::Result<()> {
         self.0.borrow_mut().killed.push((pid, force));
         Ok(())
+    }
+    fn file_systems(&self) -> Vec<String> {
+        vec!["FAT".into(), "FAT32".into(), "EXT4".into()]
+    }
+    fn format_prepare(&mut self, drive: char, _floppy_bytes: Option<u64>) -> io::Result<FormatTarget> {
+        if self.0.borrow().formattable != Some(drive) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        Ok(FormatTarget { size: 1_474_560, image: true })
+    }
+    fn format_erase(&mut self, _drive: char, _offset: u64, len: u64) -> io::Result<()> {
+        self.0.borrow_mut().erased += len;
+        Ok(())
+    }
+    fn format_make(&mut self, _drive: char, request: &FormatRequest) -> io::Result<Vec<u8>> {
+        self.0.borrow_mut().formats.push((
+            request.file_system.clone().unwrap_or_default(),
+            request.label.clone(),
+            request.serial,
+        ));
+        // A 1.44 MB FAT12 boot sector: 2847 clusters of 512 bytes.
+        let mut b = vec![0u8; 512];
+        b[11] = 0;
+        b[12] = 2;
+        b[13] = 1;
+        b[14] = 1;
+        b[16] = 2;
+        b[17] = 224;
+        b[19..21].copy_from_slice(&2880u16.to_le_bytes());
+        b[22] = 9;
+        b[39..43].copy_from_slice(&request.serial.to_le_bytes());
+        b[510] = 0x55;
+        b[511] = 0xAA;
+        Ok(b)
+    }
+    fn make_bootable(&mut self, _drive: char) -> io::Result<()> {
+        Err(io::ErrorKind::NotFound.into())
     }
     fn os_version(&self) -> OsVersion {
         OsVersion { name: "Ubuntu 24.04.1 LTS".into(), version: "6.8.0-49-generic".into() }
@@ -460,7 +501,51 @@ fn xcopy_asks_before_overwriting() {
     assert_eq!(host.0.borrow().files["C:\\WORK\\OUT\\A.TXT"].1.as_deref(), Some(&b"new"[..]));
 }
 
-// MEM and DELTREE are COMMAND.COM's; cmd does not know MEM.
+// Given a formattable floppy image in A:, FORMAT /Q /V:games /Y makes FAT with the label upper-cased
+// and the serial from the clock, and prints cmd.exe's summary; C: and unknown file systems are refused.
+#[test]
+fn format_makes_a_file_system_and_reports_it() {
+    let host = given();
+    host.0.borrow_mut().formattable = Some('A');
+    let mut i = interpreter(&host, Options::default());
+    i.run_line("format a: /q /v:games /y");
+    assert_eq!(host.0.borrow().formats, vec![("FAT".to_string(), Some("GAMES".to_string()), 0x1330_10EF)]);
+    assert_eq!(host.0.borrow().erased, 0);
+    assert_eq!(
+        host.stdout(),
+        [
+            "The type of the file system is FAT.",
+            "QuickFormatting 1.44M",
+            "Initializing the File Allocation Table (FAT)...",
+            "Creating file system structures.",
+            "Format complete.",
+            "         1.4 MB total disk space.",
+            "         1.4 MB are available.",
+            "",
+            "            512 bytes in each allocation unit.",
+            "          2,847 allocation units available on disk.",
+            "",
+            "             12 bits in each FAT entry.",
+            "",
+            "Volume Serial Number is 1330-10EF",
+            "",
+        ]
+        .join("\n")
+    );
+    i.run_line("format c: /y");
+    i.run_line("format a: /fs:hfs /y");
+    assert_eq!(
+        host.stderr(),
+        "Cannot format a drive that is not a removable medium or a disk image.\nThe HFS file system is not supported.\n"
+    );
+    i.run_line("echo %errorlevel%");
+    assert!(host.stdout().ends_with("4\n"));
+    i.run_line("format a: /fs:ext4 /y > nul");
+    assert_eq!(host.0.borrow().formats.last().unwrap().0, "EXT4");
+    assert_eq!(host.0.borrow().erased, 1_474_560);
+}
+
+// MEM, DELTREE and SYS are COMMAND.COM's; cmd does not know MEM.
 #[test]
 fn dos_tools_belong_to_command_com() {
     let host = given();
@@ -469,9 +554,12 @@ fn dos_tools_belong_to_command_com() {
     d.run_line("deltree /y old");
     assert!(host.0.borrow().files.keys().all(|k| !k.contains("OLD")));
     d.run_line("mem");
+    d.run_line("sys a:");
     let out = host.stdout();
     assert!(out.starts_with("Deleting old...\n\nMemory Type        Total  =   Used  +   Free\n"));
     assert!(out.contains("Extended (XMS)    15,360K    1,088K   14,272K\n"));
+    assert_eq!(host.stderr(), "SYS: syslinux is not installed.\n");
+
     let cmd = given();
     interpreter(&cmd, Options::default()).run_line("mem");
     assert!(cmd.stderr().starts_with("'mem' is not recognized"));

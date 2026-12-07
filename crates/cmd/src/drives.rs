@@ -38,6 +38,16 @@ pub struct DriveMap {
 const MEDIA_LETTERS: [(char, DriveKind); 3] =
     [('A', DriveKind::Removable), ('B', DriveKind::Removable), ('D', DriveKind::Optical)];
 
+/// The extensions of disk image files: a `CMD_DRIVES` entry naming one that does not exist yet is
+/// an image drive too, for `FORMAT /F:` to create.
+const IMAGE_EXTENSIONS: [&str; 6] = ["img", "ima", "vfd", "flp", "dsk", "iso"];
+
+fn is_image_name(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| IMAGE_EXTENSIONS.iter().any(|x| x.eq_ignore_ascii_case(e)))
+}
+
 fn medium_drive(letter: char, kind: DriveKind, medium: &Medium) -> Drive {
     Drive { letter, kind, root: medium.mount.clone(), device: Some(medium.device.clone()), image: None, pinned: false }
 }
@@ -70,7 +80,7 @@ impl DriveMap {
             let letter = letter.to_ascii_uppercase();
             let root = PathBuf::from(root.trim());
             drives.retain(|d| d.letter != letter);
-            drives.push(if root.is_file() {
+            drives.push(if root.is_file() || (!root.exists() && is_image_name(&root)) {
                 Drive { letter, kind: DriveKind::Image, root: None, device: None, image: Some(root), pinned: true }
             } else {
                 Drive { pinned: true, ..fixed(letter, &root) }
@@ -189,6 +199,18 @@ impl DriveMap {
         entry.root = None;
         self.replace(entry);
         true
+    }
+
+    /// Unmounts an image drive and detaches its loop device, so the image file itself can be
+    /// written; the next use attaches it again.
+    pub fn detach(&self, drive: char) {
+        let drive = drive.to_ascii_uppercase();
+        let Some(mut entry) = self.drives.borrow().iter().find(|d| d.letter == drive).cloned() else { return };
+        if let Some(device) = entry.device.take() {
+            self.mounter.detach(&device);
+        }
+        entry.root = None;
+        self.replace(entry);
     }
 
     /// Mounts a drive's medium again after [`unmount`](Self::unmount) (or a format).
@@ -480,6 +502,19 @@ mod tests {
         assert!(map.unmount('B'));
         assert_eq!(map.to_host("B:\\x"), None);
         assert_eq!(map.remount('B'), DriveState::Ready);
+        std::fs::remove_dir_all(&at).unwrap();
+    }
+
+    // Given CMD_DRIVES naming a floppy image that does not exist yet, A: is an image drive that
+    // FORMAT can create; a missing path without an image extension stays a folder mapping.
+    #[test]
+    fn a_missing_image_file_is_still_an_image_drive() {
+        let at = scratch("images");
+        let spec = format!("A={};E={}", at.join("new.IMG").display(), at.join("dir").display());
+        let map = map(None, &Media::default(), Some(&spec));
+        assert_eq!(map.kind('A'), Some(DriveKind::Image));
+        assert_eq!(map.image('A'), Some(at.join("new.IMG")));
+        assert_eq!(map.kind('E'), Some(DriveKind::Fixed));
         std::fs::remove_dir_all(&at).unwrap();
     }
 

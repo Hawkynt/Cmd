@@ -208,6 +208,10 @@ pub trait Mounter {
     fn attach(&self, image: &Path) -> Option<PathBuf>;
     /// Unmounts a device.
     fn unmount(&self, device: &Path) -> bool;
+    /// Unmounts an attached image and detaches its loop device.
+    fn detach(&self, device: &Path) -> bool {
+        self.unmount(device)
+    }
 }
 
 /// A host without removable media.
@@ -261,6 +265,10 @@ impl Mounter for System {
     }
     fn unmount(&self, device: &Path) -> bool {
         udisksctl(&["unmount", "-b", &device.to_string_lossy()]).is_some()
+    }
+    fn detach(&self, device: &Path) -> bool {
+        let _ = self.unmount(device);
+        udisksctl(&["loop-delete", "-b", &device.to_string_lossy()]).is_some()
     }
 }
 
