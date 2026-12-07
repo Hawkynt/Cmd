@@ -1,4 +1,5 @@
 @echo off
+:: wine-differs: Wine returns ERRORLEVEL when the batch file ends; cmd.exe the last command's code
 set name=World
 echo Hello %name%
 set "quoted=a b"ignored

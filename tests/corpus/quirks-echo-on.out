@@ -1,0 +1,37 @@
+
+>echo hello 
+hello
+
+>echo  two  spaces 
+ two  spaces
+
+>set x=1 
+
+>if 1 == 1 echo yes 
+yes
+
+>(echo block ) 
+block
+
+>echo a   & echo b 
+a 
+b
+
+>echo redirect 1>nul 
+
+>rem a remark 
+hidden
+
+>for %a in (1 2) do echo %a 
+
+>echo 1 
+1
+
+>echo 2 
+2
+
+>call :sub arg 
+
+>echo in sub arg 
+in sub arg
+done

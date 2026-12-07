@@ -83,6 +83,22 @@ impl Script {
         let before = || self.labels.iter().find(|(_, l)| *l == name);
         after.or_else(before).map(|(i, _)| *i)
     }
+
+    /// The line of label `name` the way COMMAND.COM finds it (`TBATCH2.ASM`, `GOTO`): from the top,
+    /// comparing at most 8 characters case-insensitively; a label shorter than 8 must be followed by
+    /// a blank or the line end in the file.
+    pub fn find_dos_label(&self, name: &str) -> Option<usize> {
+        let wanted: Vec<char> = name.trim_start_matches(':').chars().take(8).flat_map(char::to_uppercase).collect();
+        if wanted.is_empty() {
+            return None;
+        }
+        self.lines.iter().position(|line| {
+            let Some(rest) = line.trim_start_matches(is_delim).strip_prefix(':') else { return false };
+            let mut file = rest.trim_start_matches(is_delim).chars().flat_map(char::to_uppercase);
+            wanted.iter().all(|&c| file.next() == Some(c))
+                && (wanted.len() >= 8 || file.next().is_none_or(|c| c <= ' '))
+        })
+    }
 }
 
 /// A label as compared: up to the first delimiter, upper-cased.
@@ -168,6 +184,13 @@ pub struct Interpreter<H: Host> {
     pub errorlevel: i32,
     /// Success of the last command, for `&&` and `||`.
     pub(crate) last_code: i32,
+    /// The code of the last command of the batch file that ended last (what `cmd /c x.bat` returns).
+    batch_end_code: i32,
+    /// How many pipes are running, and whether a stage of one was an unknown command.
+    pipe_depth: usize,
+    pipe_unknown: bool,
+    /// What `cmd /c` returns when it is not ERRORLEVEL (see `run_line`).
+    top_code: Option<i32>,
     frames: Vec<Frame>,
     locals: Vec<LocalState>,
     pub(crate) for_vars: Vec<(char, String)>,
@@ -200,6 +223,10 @@ impl<H: Host> Interpreter<H> {
             dialect: options.dialect,
             errorlevel: 0,
             last_code: 0,
+            batch_end_code: 0,
+            pipe_depth: 0,
+            pipe_unknown: false,
+            top_code: None,
             frames: Vec::new(),
             locals: Vec::new(),
             for_vars: Vec::new(),
@@ -248,14 +275,17 @@ impl<H: Host> Interpreter<H> {
                 self.exit = Some(code);
                 code
             }
-            _ => self.errorlevel,
+            // A batch file that runs off its end returns the code of its last command, not
+            // ERRORLEVEL: one ending in ECHO returns 0 (recorded from cmd.exe, spec §5.3).
+            _ => self.batch_end_code,
         }
     }
 
     /// Runs one command line in command-line mode (`/C`, `/K`, the prompt).
     pub fn run_line(&mut self, text: &str) -> i32 {
+        self.top_code = None;
         let expanded = expand::percent(text, false, self);
-        match parse::parse_line(&expanded) {
+        match parse::parse_line_as(&expanded, self.dialect == Dialect::Command) {
             Ok(line) => {
                 let flow = self.exec(&line.node, &Io::console());
                 self.finish_top_flow(flow);
@@ -265,7 +295,9 @@ impl<H: Host> Interpreter<H> {
                 self.errorlevel = 255;
             }
         }
-        self.exit.unwrap_or(self.errorlevel)
+        // `cmd /c x.bat` returns the batch file's last command's code, `cmd /c unknown` returns 1
+        // (ERRORLEVEL is 9009 there), anything else ERRORLEVEL (recorded from cmd.exe).
+        self.exit.or(self.top_code).unwrap_or(self.errorlevel)
     }
 
     fn finish_top_flow(&mut self, flow: Flow) {
@@ -341,6 +373,10 @@ impl<H: Host> Interpreter<H> {
         });
         let saved_for = std::mem::take(&mut self.for_vars);
         let flow = self.run_frame();
+        self.batch_end_code = self.last_code;
+        if self.frames.len() == 1 {
+            self.top_code = Some(self.last_code);
+        }
         self.for_vars = saved_for;
         let frame = self.frames.pop().expect("frame");
         while self.locals.len() > frame.locals_base {
@@ -356,24 +392,47 @@ impl<H: Host> Interpreter<H> {
     fn run_frame(&mut self) -> Flow {
         loop {
             let Some(read) = self.read_logical() else { return Flow::Next };
-            let (line, text) = match read {
+            let (line, _text) = match read {
                 Ok(x) => x,
+                // COMMAND.COM reports the line and goes on with the next one (recorded from MS-DOS 6.22).
+                Err(e) if self.dialect == Dialect::Command => {
+                    let msg = if let ParseError::Message(m) = &e { m.clone() } else { "Syntax error".into() };
+                    self.errln_console(&msg);
+                    continue;
+                }
                 Err(e) => {
                     self.errln_console(&e.to_string());
+                    // A batch file stopped by a syntax error ends cmd /c with 255 (recorded from cmd.exe).
+                    self.errorlevel = 255;
+                    self.last_code = 255;
                     return Flow::Abort;
                 }
             };
             if self.echo && !line.quiet {
-                self.echo_command(&text);
+                // COMMAND.COM shows the line as read; cmd.exe re-renders the parsed command.
+                let shown = if self.dialect == Dialect::Command { _text } else { crate::render::render(&line.node) };
+                self.echo_command(&shown);
             }
             match self.exec(&line.node, &Io::console()) {
                 Flow::Next => {}
                 Flow::Goto(label) => {
                     let frame = self.frames.last_mut().expect("frame");
-                    match frame.script.find_label(&label, frame.pos) {
+                    let dos = self.dialect == Dialect::Command;
+                    let found = if dos {
+                        frame.script.find_dos_label(&label)
+                    } else {
+                        frame.script.find_label(&label, frame.pos)
+                    };
+                    match found {
                         Some(i) => frame.pos = i + 1,
                         None => {
-                            self.errln_console(&format!("The system cannot find the batch label specified - {label}"));
+                            self.errln_console(&if dos {
+                                "Label not found".to_string()
+                            } else {
+                                format!("The system cannot find the batch label specified - {label}")
+                            });
+                            self.errorlevel = 1;
+                            self.last_code = 1;
                             return Flow::Abort;
                         }
                     }
@@ -408,19 +467,37 @@ impl<H: Host> Interpreter<H> {
             }
             let script = frame.script.clone();
             let mut pos = frame.pos;
-            let mut text = expand::percent(&script.lines[pos], true, self);
+            let phase1 = |me: &Self, line: &str| expand::percent_checked(line, true, me);
+            let mut text = match phase1(self, &script.lines[pos]) {
+                Ok(t) => t,
+                Err(e) => {
+                    self.frames.last_mut().expect("frame").pos = pos + 1;
+                    return Some(Err(ParseError::Message(e.to_string())));
+                }
+            };
             pos += 1;
             while ends_with_continuation(&text) {
                 text.pop();
                 if pos >= script.lines.len() {
                     break;
                 }
-                text.push_str(&expand::percent(&script.lines[pos], true, self));
+                let next = match phase1(self, &script.lines[pos]) {
+                    Ok(t) => t,
+                    Err(e) => {
+                        self.frames.last_mut().expect("frame").pos = pos + 1;
+                        return Some(Err(ParseError::Message(e.to_string())));
+                    }
+                };
+                // The caret escapes the first character of the next line (`^` + `&…` stays text).
+                if !next.is_empty() {
+                    text.push('^');
+                }
+                text.push_str(&next);
                 pos += 1;
             }
             self.frames.last_mut().expect("frame").pos = pos;
             buf.push_str(&text);
-            match parse::parse_line(&buf) {
+            match parse::parse_line_as(&buf, self.dialect == Dialect::Command) {
                 Ok(line) => return Some(Ok((line, buf))),
                 Err(ParseError::Incomplete) => buf.push('\n'),
                 Err(e) => return Some(Err(e)),
@@ -428,9 +505,17 @@ impl<H: Host> Interpreter<H> {
         }
     }
 
+    /// ECHO ON shows each run of a FOR body, its variables filled in.
+    fn echo_for_body(&mut self, body: &Node) {
+        if self.echo && !matches!(body, Node::Simple(s) if s.quiet) && self.in_batch() {
+            let text = expand::for_vars(&crate::render::render(body), &self.for_vars, self);
+            self.echo_command(&text);
+        }
+    }
+
     fn echo_command(&mut self, text: &str) {
         let nl = self.host.newline();
-        let shown = text.trim().replace('\n', nl);
+        let shown = text.trim_start().replace('\n', nl);
         let line = format!("{nl}{}{shown}{nl}", self.render_prompt());
         self.host.console_write(false, line.as_bytes());
     }
@@ -528,7 +613,7 @@ impl<H: Host> Interpreter<H> {
             return Flow::Abort;
         }
         match node {
-            Node::Empty => Flow::Next,
+            Node::Empty | Node::Rem(_) => Flow::Next,
             Node::Simple(s) => self.exec_simple(s, io),
             Node::Block { body, redirs } => {
                 let Some(io) = self.apply_redirs(redirs, io) else { return Flow::Next };
@@ -582,6 +667,20 @@ impl<H: Host> Interpreter<H> {
     /// current directory is gone afterwards. A side that is a program runs concurrently with the
     /// other, joined by an OS pipe; two internal sides run one after the other (SPEC §5.2).
     fn exec_pipe(&mut self, a: &Node, b: &Node, io: &Io) -> Flow {
+        self.pipe_depth += 1;
+        let flow = self.exec_pipe_sides(a, b, io);
+        self.pipe_depth -= 1;
+        // cmd.exe runs a pipe's stages in child cmd.exe processes; an unknown command among them
+        // ends the batch file with 255 (recorded from cmd.exe).
+        if self.pipe_depth == 0 && std::mem::take(&mut self.pipe_unknown) && self.in_batch() {
+            self.errorlevel = 255;
+            self.last_code = 255;
+            return Flow::Abort;
+        }
+        flow
+    }
+
+    fn exec_pipe_sides(&mut self, a: &Node, b: &Node, io: &Io) -> Flow {
         let right_runs_alone = self.runs_concurrently(b);
         let left_runs_alone = !right_runs_alone && self.runs_concurrently(a);
         if right_runs_alone || left_runs_alone {
@@ -684,6 +783,12 @@ impl<H: Host> Interpreter<H> {
         let ext = |p: &str| winpath::split_ext(winpath::file_name(p)).1.to_ascii_lowercase();
         match found {
             None => false,
+            // Under COMMAND the applet runs whatever PATH holds (see `external`).
+            Some(_)
+                if self.dialect == Dialect::Command && crate::applets::lookup::<H>(&bare, self.dialect).is_some() =>
+            {
+                false
+            }
             Some(p) if crate::applets::lookup::<H>(&bare, self.dialect).is_some() => {
                 [".exe", ".com"].contains(&ext(&p).as_str())
             }
@@ -778,8 +883,20 @@ impl<H: Host> Interpreter<H> {
     fn exec_if(&mut self, node: &IfNode, io: &Io) -> Flow {
         let truth = match &node.cond {
             Cond::Exist(p) => {
-                let p = strip_quotes(&self.late_expand(p)).to_string();
-                self.exists(&p)
+                let raw = self.late_expand(p);
+                let p = strip_quotes(&raw).to_string();
+                // `dir\NUL` works as "the directory exists" only unquoted (recorded from cmd.exe).
+                if raw.contains('"') && winpath::file_name(&p).eq_ignore_ascii_case("nul") && p.contains(['\\', '/']) {
+                    false
+                } else if self.dialect == Dialect::Command
+                    && !winpath::file_name(&p).eq_ignore_ascii_case("nul")
+                    && self.host.metadata(&self.abs(&p)).is_some_and(|m| m.is_dir)
+                {
+                    // COMMAND.COM looks for files: a directory does not exist for IF EXIST.
+                    false
+                } else {
+                    self.exists(&p)
+                }
             }
             Cond::Defined(v) => {
                 let v = self.late_expand(v);
@@ -815,6 +932,9 @@ impl<H: Host> Interpreter<H> {
         }
         let full = self.abs(p);
         let name = winpath::file_name(&full);
+        if !p.contains(['\\', '/', ':']) && is_device(name) {
+            return true;
+        }
         if name.eq_ignore_ascii_case("nul") {
             return self.host.metadata(&winpath::parent(&full)).is_some_and(|m| m.is_dir);
         }
@@ -850,6 +970,7 @@ impl<H: Host> Interpreter<H> {
             for (k, v) in row.into_iter().enumerate() {
                 self.for_vars.push((offset_var(node.var, k), v));
             }
+            self.echo_for_body(&node.body);
             let f = self.exec(&node.body, io);
             self.for_vars.truncate(self.for_vars.len() - pushed);
             if !matches!(f, Flow::Next) {
@@ -867,6 +988,7 @@ impl<H: Host> Interpreter<H> {
         let mut i = start;
         while (step >= 0 && i <= end) || (step < 0 && i >= end) {
             self.for_vars.push((node.var, i.to_string()));
+            self.echo_for_body(&node.body);
             let f = self.exec(&node.body, io);
             self.for_vars.pop();
             if !matches!(f, Flow::Next) {
@@ -879,7 +1001,13 @@ impl<H: Host> Interpreter<H> {
 
     fn for_files(&mut self, set: &str, dirs: bool) -> Vec<Vec<String>> {
         let mut out = Vec::new();
-        for token in split_batch_args(set) {
+        // COMMAND.COM splits the set at every delimiter; quotes do not group (`"q w"` is `"q`, `w"`).
+        let tokens: Vec<String> = if self.dialect == Dialect::Command {
+            set.split(is_delim).filter(|t| !t.is_empty()).map(str::to_string).collect()
+        } else {
+            split_batch_args(set)
+        };
+        for token in tokens {
             let bare = strip_quotes(&token).to_string();
             let name = winpath::file_name(&bare).to_string();
             if winpath::has_wildcard(&name) {
@@ -1000,18 +1128,33 @@ impl<H: Host> Interpreter<H> {
         {
             return self.change_drive(bare.as_bytes()[0] as char, io);
         }
-        let found = self.resolve(&bare);
+        // `cmd` is always there on Windows; here it is this interpreter (COMSPEC) when PATH has none.
+        let found = self.resolve(&bare).or_else(|| {
+            let stem = winpath::split_ext(&bare).0.to_ascii_lowercase();
+            (stem == "cmd" || stem == "command").then(|| self.lookup("COMSPEC")).flatten()
+        });
         let windows_ext = |p: &str| {
             let ext = winpath::split_ext(winpath::file_name(p)).1.to_ascii_lowercase();
             [".exe", ".com", ".bat", ".cmd"].contains(&ext.as_str())
         };
         let applet = crate::applets::lookup(&bare, self.dialect);
         if let Some(applet) = applet {
-            if !found.as_deref().is_some_and(windows_ext) {
+            // Under COMMAND the DOS tool wins over a Windows one of the same name (CHOICE /T:c,nn).
+            if self.dialect == Dialect::Command || !found.as_deref().is_some_and(windows_ext) {
                 return applet(self, rest, io);
             }
         }
         let Some(path) = found else {
+            if self.dialect == Dialect::Command {
+                self.errln(io, "Bad command or file name");
+                return Flow::Next;
+            }
+            if self.pipe_depth > 0 {
+                self.pipe_unknown = true;
+            }
+            if self.frames.is_empty() {
+                self.top_code = Some(1);
+            }
             self.errln(io, &format!("'{bare}' is not recognized as an internal or external command,"));
             self.errln(io, "operable program or batch file.");
             self.errorlevel = 9009;
@@ -1341,7 +1484,9 @@ impl<H: Host> Interpreter<H> {
     // ------------------------------------------------------------------ path modifiers
 
     fn path_modifiers(&self, mods: &str, value: &str) -> String {
-        let mut v = strip_quotes(value).to_string();
+        // `%~` drops one leading and one trailing quote, not the ones inside (`"a"b"` → `a"b`).
+        let v = value.strip_prefix('"').unwrap_or(value);
+        let mut v = v.strip_suffix('"').unwrap_or(v).to_string();
         if mods.is_empty() {
             return v;
         }
@@ -1367,7 +1512,11 @@ impl<H: Host> Interpreter<H> {
         if v.is_empty() {
             return v;
         }
-        let full = self.abs(&v);
+        let mut full = self.abs(&v);
+        // A path ending in a separator names a folder by its path alone: no name, no extension.
+        if (v.ends_with('\\') || v.ends_with('/')) && !full.ends_with('\\') {
+            full.push('\\');
+        }
         let meta = self.host.metadata(&full);
         let mut parts: Vec<String> = Vec::new();
         if letters.contains('a') {
@@ -1627,7 +1776,7 @@ fn compare(l: &str, op: CmpOp, r: &str, ignore_case: bool) -> bool {
     }
     let ord = match (parse_int(l), parse_int(r)) {
         (Some(a), Some(b)) => a.cmp(&b),
-        _ => l2.cmp(&r2),
+        _ => linguistic(l, r, ignore_case),
     };
     use std::cmp::Ordering::*;
     match op {
@@ -1638,6 +1787,47 @@ fn compare(l: &str, op: CmpOp, r: &str, ignore_case: bool) -> bool {
         CmpOp::Gtr => ord == Greater,
         CmpOp::Geq => ord != Less,
     }
+}
+
+/// The order cmd.exe's IF puts two strings in (it asks Windows' `lstrcmp`/`lstrcmpi`, a linguistic
+/// comparison): punctuation before digits before letters, letters case-blind first, and only on a
+/// tie lower case before upper case (`"a" LSS "B"`, `"B" GTR "a"`, `"a" LSS "A"`). An approximation
+/// of the Windows sort tables, checked against cmd.exe for ASCII.
+fn linguistic(l: &str, r: &str, ignore_case: bool) -> std::cmp::Ordering {
+    let key = |c: char| {
+        let class = if c.is_alphabetic() {
+            2
+        } else if c.is_numeric() {
+            1
+        } else {
+            0
+        };
+        (class, c.to_lowercase().next().unwrap_or(c))
+    };
+    // Word sort: a hyphen or an apostrophe only counts when everything else is equal.
+    let ignored = |c: &char| *c == '-' || *c == '\'';
+    let primary = l.chars().filter(|c| !ignored(c)).map(key).cmp(r.chars().filter(|c| !ignored(c)).map(key));
+    if primary != std::cmp::Ordering::Equal {
+        return primary;
+    }
+    // Lower case sorts first: compare with the case bit flipped.
+    let tie = |c: char| if c.is_uppercase() { 1 } else { 0 };
+    let case = l.chars().filter(|c| !ignored(c)).map(tie).cmp(r.chars().filter(|c| !ignored(c)).map(tie));
+    if case != std::cmp::Ordering::Equal && !ignore_case {
+        return case;
+    }
+    l.chars().filter(ignored).count().cmp(&r.chars().filter(ignored).count())
+}
+
+/// Whether a bare name is one of the devices every directory has (`CON`, `NUL`, `PRN`, `AUX`,
+/// `COM1`…`COM9`, `LPT1`…`LPT9`).
+fn is_device(name: &str) -> bool {
+    let upper = name.to_ascii_uppercase();
+    let stem = upper.split('.').next().unwrap_or("");
+    matches!(stem, "CON" | "NUL" | "PRN" | "AUX")
+        || (stem.len() == 4
+            && (stem.starts_with("COM") || stem.starts_with("LPT"))
+            && matches!(stem.as_bytes()[3], b'1'..=b'9'))
 }
 
 /// One line from a reader, without its line ending; `None` at the end. Bytes that are not UTF-8
@@ -1671,6 +1861,16 @@ mod tests {
         assert_eq!(s.find_label(":b", 0), Some(2));
         assert_eq!(s.find_label("A", 4), Some(0));
         assert_eq!(s.find_label("missing", 0), None);
+    }
+
+    #[test]
+    fn command_com_finds_labels_from_the_top_by_their_first_eight_characters() {
+        let s = Script::from_text("C:\\t.bat", ":dup\r\n:LongLabel2\r\n:end:\r\n:end x\r\n:dup\r\n");
+        assert_eq!(s.find_dos_label("dup"), Some(0));
+        assert_eq!(s.find_dos_label("longlabel1"), Some(1));
+        assert_eq!(s.find_dos_label(":END"), Some(3));
+        assert_eq!(s.find_dos_label("long"), None);
+        assert_eq!(s.find_dos_label("missing"), None);
     }
 
     #[test]

@@ -1,0 +1,19 @@
+pct=1 bang=2
+2
+!x!
+"!x!"
+caret^ only
+caret with 2
+100% 2
+y=[ab]
+z=[a!b]
+running 1
+running 3
+running 6
+.
+[2] [two]
+for-bang [2]
+off: !x!
+on again: 2
+after endlocal [!x!]
+tunnel outer=[1] inner=[]

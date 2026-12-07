@@ -1,0 +1,27 @@
+ECHO is off.
+
+
+colon
+slash
+dot
+semi
+comma
+equals
+plus
+  three leading spaces
+"quoted & stuff | here"
+<tag> & | ^ %
+100%
+ab
+multi line caret
+%~nx0
+off
+
+>echo
+ECHO is on.
+
+>echo off 
+on
+"caret quote 
+"unclosed ^& here
+end

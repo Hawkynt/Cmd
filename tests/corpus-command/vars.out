@@ -1,0 +1,9 @@
+[bar] [bar]
+FOO=bar
+[] [ 1]
+[] []
+pct=[100%] lone=[50]
+args [TEST.BAT] [] [] []
+after
+[~1]
+[]

@@ -8,6 +8,21 @@ use crate::interp::{Dialect, Flow, Interpreter, Io, parse_int, strip_quotes};
 use crate::parse::is_delim;
 use crate::winpath;
 
+/// Whether a path names the NUL device, which reads as an empty file.
+fn is_nul(path: &str) -> bool {
+    winpath::file_name(path).eq_ignore_ascii_case("nul")
+}
+
+/// The commands that set ERRORLEVEL to 0 on success in a `.cmd` file (spec §5.3).
+const CLEARS_IN_CMD: &[&str] = &["SET", "PATH", "PROMPT", "ASSOC", "FTYPE", "DPATH", "APPEND"];
+
+/// The internal commands that set ERRORLEVEL to 0 on success in any batch file; the others leave it
+/// alone (recorded from cmd.exe, spec §5.3).
+const RESETS_ON_SUCCESS: &[&str] = &[
+    "MD", "MKDIR", "CD", "CHDIR", "TYPE", "COPY", "DEL", "ERASE", "SETLOCAL", "PUSHD", "POPD", "VERIFY", "VER", "REN",
+    "RENAME", "MOVE", "RD", "RMDIR", "DIR", "VOL", "CHCP", "MKLINK", "DATE", "TIME",
+];
+
 const BUILTINS: &[&str] = &[
     "ASSOC", "DPATH", "FTYPE", "MKLINK", "BREAK", "CALL", "CD", "CHDIR", "CHCP", "CLS", "COLOR", "COPY", "DATE", "DEL",
     "DIR", "ECHO", "ENDLOCAL", "ERASE", "EXIT", "FOR", "GOTO", "IF", "MD", "MKDIR", "MOVE", "PATH", "PAUSE", "POPD",
@@ -89,6 +104,21 @@ impl<H: Host> Interpreter<H> {
         if !is_builtin(name, self.extensions) {
             return None;
         }
+        let flow = self.dispatch(name, rest, io)?;
+        // In a `.cmd` file these clear ERRORLEVEL when they succeed; a `.bat` keeps it (spec §5.3).
+        let clears = RESETS_ON_SUCCESS.contains(&name) || (CLEARS_IN_CMD.contains(&name) && self.in_cmd_file());
+        if clears && self.last_code == 0 {
+            self.errorlevel = 0;
+        }
+        Some(flow)
+    }
+
+    /// Whether the running batch file is a `.cmd` file.
+    fn in_cmd_file(&self) -> bool {
+        self.current_script().is_some_and(|(s, _)| s.path.to_ascii_lowercase().ends_with(".cmd"))
+    }
+
+    fn dispatch(&mut self, name: &str, rest: &str, io: &Io) -> Option<Flow> {
         Some(match name {
             "ECHO" => self.cmd_echo(rest, io),
             "SET" => self.cmd_set(rest, io),
@@ -219,7 +249,8 @@ impl<H: Host> Interpreter<H> {
     fn cmd_echo(&mut self, rest: &str, io: &Io) -> Flow {
         let Some(first) = rest.chars().next() else {
             let state = if self.echo { "on" } else { "off" };
-            self.outln(io, &format!("ECHO is {state}."));
+            let stop = if self.dialect == Dialect::Command { "" } else { "." };
+            self.outln(io, &format!("ECHO is {state}{stop}"));
             return self.ok();
         };
         let after = &rest[first.len_utf8()..];
@@ -227,7 +258,8 @@ impl<H: Host> Interpreter<H> {
             let word = after.trim();
             if word.is_empty() {
                 let state = if self.echo { "on" } else { "off" };
-                self.outln(io, &format!("ECHO is {state}."));
+                let stop = if self.dialect == Dialect::Command { "" } else { "." };
+                self.outln(io, &format!("ECHO is {state}{stop}"));
                 return self.ok();
             }
             if word.eq_ignore_ascii_case("on") {
@@ -262,7 +294,12 @@ impl<H: Host> Interpreter<H> {
                     }
                     self.ok()
                 }
-                Err(e) => self.fail(io, &e.to_string()),
+                Err(e) => {
+                    self.fail(io, &e.to_string());
+                    self.errorlevel = e.code();
+                    self.last_code = e.code();
+                    Flow::Next
+                }
             };
         }
         if self.extensions && lower.starts_with("/p") {
@@ -280,11 +317,19 @@ impl<H: Host> Interpreter<H> {
                 _ => self.fail(io, ""),
             };
         }
-        let body = unquote_assignment(r);
+        let dos = self.dialect == Dialect::Command;
+        // COMMAND.COM knows no `set "x=y"` quoting.
+        let body = if dos { r } else { unquote_assignment(r) };
         match body.split_once('=') {
             Some(("", _)) => self.fail(io, "The syntax of the command is incorrect."),
             Some((name, value)) => {
-                let (name, value) = (name.to_string(), value.to_string());
+                // COMMAND.COM stores the name in upper case and clears a missing variable silently.
+                let name = if dos { name.to_uppercase() } else { name.to_string() };
+                let value = value.to_string();
+                if dos && value.is_empty() {
+                    self.env.remove(&name);
+                    return self.ok();
+                }
                 if value.is_empty() && self.env.get(&name).is_none() {
                     return self.fail(io, &format!("Environment variable {name} not defined"));
                 }
@@ -398,6 +443,11 @@ impl<H: Host> Interpreter<H> {
         let first = w.next();
         let is_b = first.as_deref().is_some_and(|f| f.eq_ignore_ascii_case("/b"));
         let code_text = if is_b { w.next() } else { first };
+        // A bare `EXIT /B` keeps ERRORLEVEL and, like running off the end, hands `cmd /c` the code
+        // of the command before it (recorded from cmd.exe).
+        if is_b && code_text.is_none() && self.in_batch() {
+            return Flow::Return;
+        }
         let code = code_text.map(|c| parse_int(&c).unwrap_or(0) as i32).unwrap_or(self.errorlevel);
         if is_b && self.in_batch() {
             self.errorlevel = code;
@@ -489,6 +539,9 @@ impl<H: Host> Interpreter<H> {
             }
             let many = paths.len() > 1;
             for p in paths {
+                if is_nul(&p) {
+                    continue;
+                }
                 match self.host.read_file(&p) {
                     Ok(data) => {
                         if many {
@@ -661,6 +714,9 @@ impl<H: Host> Interpreter<H> {
     fn sources(&self, pattern: &str) -> Vec<String> {
         let full = self.abs(pattern);
         let name = winpath::file_name(&full).to_string();
+        if is_nul(&full) {
+            return vec![full];
+        }
         if winpath::has_wildcard(&name) {
             let dir = winpath::parent(&full);
             return self.matching(&dir, &name, Some(false)).into_iter().map(|n| winpath::join(&dir, &n)).collect();
@@ -711,7 +767,13 @@ impl<H: Host> Interpreter<H> {
                     self.errln(io, "The file cannot be copied onto itself.");
                     continue;
                 }
-                if self.host.copy_file(f, &target).is_ok() {
+                let done = if is_nul(f) {
+                    // `copy nul x` makes an empty file.
+                    self.host.create_file(&target, false).is_ok()
+                } else {
+                    self.host.copy_file(f, &target).is_ok()
+                };
+                if done {
                     copied += 1;
                 }
             }

@@ -76,8 +76,50 @@ fn parse(rest: &str) -> Option<Options> {
     Some(o)
 }
 
+/// MS-DOS 6's syntax: `CHOICE [/C[:]keys] [/N] [/S] [/T[:]c,nn] [text]` (`/S` case-sensitive,
+/// `/T` the default key and its seconds, the text as plain words).
+fn parse_dos(rest: &str) -> Option<Options> {
+    let mut o = Options {
+        choices: vec!['Y', 'N'],
+        prompt: true,
+        case_sensitive: false,
+        timeout: None,
+        default: None,
+        message: None,
+    };
+    let mut words = Vec::new();
+    for a in split_program_args(rest) {
+        let Some(switch) = a.strip_prefix('/') else {
+            words.push(a);
+            continue;
+        };
+        let name = switch.chars().next()?.to_ascii_uppercase();
+        let value = switch[name.len_utf8()..].strip_prefix(':').unwrap_or(&switch[name.len_utf8()..]);
+        match name {
+            'N' => o.prompt = false,
+            'S' => o.case_sensitive = true,
+            'C' => o.choices = value.chars().collect(),
+            'T' => {
+                let (key, secs) = value.split_once(',')?;
+                o.default = Some(key.trim().chars().next()?);
+                o.timeout = Some(secs.trim().parse().ok().filter(|t| *t <= 99)?);
+            }
+            _ => return None,
+        }
+    }
+    if !words.is_empty() {
+        o.message = Some(words.join(" "));
+    }
+    if !o.case_sensitive {
+        o.choices = o.choices.iter().map(|c| c.to_ascii_uppercase()).collect();
+    }
+    (!o.choices.is_empty()).then_some(o)
+}
+
 pub(super) fn choice<H: Host>(me: &mut Interpreter<H>, rest: &str, io: &Io) -> Flow {
-    let Some(o) = parse(rest) else {
+    let dos = me.dialect == crate::interp::Dialect::Command;
+    let parsed = if dos { parse_dos(rest) } else { parse(rest) };
+    let Some(o) = parsed else {
         me.errln(io, "ERROR: Invalid syntax. Type \"CHOICE /?\" for usage.");
         return done(me, 255);
     };

@@ -214,6 +214,9 @@ impl Host for OsHost {
     fn console_clear(&mut self) {
         if io::stdout().is_terminal() {
             self.console_write(false, b"\x1b[2J\x1b[H");
+        } else {
+            // cmd.exe's CLS writes a form feed when its output is not a console.
+            self.console_write(false, b"\x0c");
         }
     }
 

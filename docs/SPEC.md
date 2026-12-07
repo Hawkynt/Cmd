@@ -15,7 +15,24 @@ Two interpreters, one engine:
 
 COMMAND.COM is modelled as cmd with extensions off; the differences that matter to batch files —
 no `SETLOCAL`, `CALL :label`, `GOTO :EOF`, `SET /A`, `SET /P`, `IF /I`, comparison operators,
-`FOR` switches, `%~` modifiers, `%VAR:~n,m%` — all hang off that one switch.
+`FOR` switches, `%~` modifiers, `%VAR:~n,m%` — all hang off that one switch. What the dialect
+changes beyond that is taken from COMMAND.COM's own source (MS-DOS 4.0, MIT, see §10):
+
+- `GOTO` searches from the **top** of the file, compares at most the first **8** characters of the
+  label (case-insensitive) and, for a label shorter than 8, needs a blank or the line end after it in
+  the file. A missing label prints `Label not found` and ends the batch file.
+- A bare `ECHO` prints `ECHO is off` / `ECHO is on` (no period); an unknown command prints
+  `Bad command or file name` and leaves ERRORLEVEL alone.
+- Phase 2 is COMMAND.COM's: only `|`, `<`, `>`, `>>` are operators; `&`, `&&`, `||`, `(`, `)` and
+  `^` are plain text (`(echo x)` is a bad command). `IF [NOT] ERRORLEVEL n`, `IF [NOT] EXIST file`
+  (files and devices; a directory does not exist) and `IF [NOT] s1==s2` with COMMAND.COM's own
+  comparison (`TBATCH2.ASM`): the first string runs to a delimiter, anything up to the next `==` is
+  passed over, the second string runs to a delimiter, quotes mean nothing and case counts; no ELSE,
+  no `/I`, no `EQU`… (*Syntax error*). `FOR` splits its set at delimiters regardless of quotes, takes
+  no switches (*Syntax error*) and no nested FOR (*FOR cannot be nested*). A line with a syntax error
+  is reported and skipped; the batch file goes on. ECHO ON shows the line as read.
+- `SET` stores the name in upper case, knows no `set "x=y"` quoting and clears a missing variable
+  silently; `CHOICE` takes MS-DOS 6's syntax (`/C[:]keys /N /S /T[:]c,nn text`).
 
 ## 2. Ubiquitous language
 
@@ -216,12 +233,19 @@ Keywords are matched case-insensitively and only as whole words. The tree types 
   nonexistent pipe.* once and stops. cmd keeps running it (an endless producer would never end); a
   Unix shell ends it, and so does this.
 
-### 5.3 ERRORLEVEL ⚠️
+### 5.3 ERRORLEVEL ✅
 
-Programs set ERRORLEVEL to their exit code. Built-ins set it to 1 on failure and leave it alone on
-success, except `VER` and `CALL` (reset to 0), `SETLOCAL` with arguments (0), and `EXIT /B n`. An
-unknown command sets 9009. ⚠️ cmd distinguishes `.bat` and `.cmd` here (in `.cmd` files `SET`,
-`PATH`, `PROMPT` … clear ERRORLEVEL on success); that is not modelled yet. On Unix a process exit
+Programs set ERRORLEVEL to their exit code. Built-ins set it to 1 on failure. On success `MD`,
+`CD`, `TYPE`, `COPY`, `DEL`, `REN`, `MOVE`, `RD`, `DIR`, `VOL`, `CHCP`, `MKLINK`, `DATE`, `TIME`,
+`SETLOCAL`, `PUSHD`, `POPD`, `VERIFY`, `VER` and `CALL command` reset it to 0, while `ECHO`, `IF`,
+`FOR`, `SHIFT`, `GOTO`, `TITLE`, `CLS`, `COLOR`, `BREAK`, `REM`, `PATH`, `PROMPT`, `SET`, `SET /A`,
+`SET /P`, `ENDLOCAL`, `ASSOC` and `CALL :label` leave it alone (recorded from cmd.exe); `EXIT /B n` sets it. `SET /A` errors set the message's id
+(*Divide by zero error.* 1073750993 and so on). An unknown command sets 9009; a missing `GOTO` label
+sets 1 and ends the batch file. A batch file that runs off its end makes `cmd /c x.bat` return its
+**last command's** code, not ERRORLEVEL (a final `ECHO` returns 0); a syntax error or an invalid `%~`
+ends it with 255, and so does an unknown command in a pipe (cmd.exe runs pipe stages in child
+processes). `cmd /c unknown` returns 1 although ERRORLEVEL is 9009 inside. In a `.cmd` file (not a `.bat`) `SET`, `PATH`, `PROMPT`, `ASSOC`,
+`FTYPE`, `DPATH` and `APPEND` set ERRORLEVEL to 0 on success. On Unix a process exit
 status keeps only the low 8 bits (9009 → 49).
 
 ### 5.4 Program lookup ✅
@@ -232,6 +256,11 @@ with each `PATHEXT` extension, then (non-Windows) a native executable without ex
 missing `name.exe` or `name.com` a native `name`. `.bat`/`.cmd` run in this interpreter. Programs
 get their arguments split by the Microsoft C runtime rules; on Windows the raw command line is
 passed instead.
+
+An applet (§7) runs unless the lookup found a Windows program (`.exe`, `.com`, `.bat`, `.cmd`) of
+that name — so on Windows the real `fc.exe` wins — except under COMMAND, where the DOS applet always
+wins (Windows' `choice.exe` does not take `/T:c,nn`). `cmd`/`command` not on `PATH` is this
+interpreter (`COMSPEC`).
 
 ## 6. Commands
 
@@ -332,6 +361,17 @@ other dialect the name falls through to program lookup like any unknown command.
   `TEMP`/`TMP`, `USERPROFILE` (`C:\`), `HOMEDRIVE`/`HOMEPATH` (`C:`/`\`), `USERNAME`, `COMPUTERNAME`,
   and `OS` as `uname -s` names the system (`Linux`, `Darwin`, `FreeBSD`). Deliberate: a script that
   tests `"%OS%"=="Windows_NT"` takes its non-NT branch.
+- **Back to the calling shell.** On Windows a batch file runs inside the calling cmd.exe, so what it
+  `SET`s and where it `CD`s stays after it ends. A Unix shell gets the same with
+  `eval "$(cmd --shell-init bash)"` (also `zsh`, `sh`; fish: `cmd --shell-init fish | source`) in its
+  startup file: that defines a shell function `cmd` which runs the real binary with
+  `CMD_ENV_EXPORT=<file>` and then sources the file. With `CMD_ENV_EXPORT` set, `cmd` writes there,
+  when it ends, the shell commands that replay what changed against the environment it started
+  with: `export NAME='value'` for a variable set or changed, `unset NAME` for one removed (fish:
+  `set -gx` / `set -e`), and `cd 'dir'` when the current directory moved. `PATH` goes back in Unix
+  form; a drive path in a value stays as it is. Names a shell cannot hold (`spaced name`, `a-b`) and
+  the variables `cmd` filled in itself (above) are left out unless the batch file changed them.
+  `CMD_ENV_EXPORT_SHELL=fish` selects the fish syntax.
 - **Version.** Linux: `PRETTY_NAME` of `/etc/os-release` (else `NAME VERSION`, else `Linux`) and the
   kernel release; macOS: `sw_vers` product name and version and the Darwin release; other Unix:
   `uname -s` and `uname -r`.
@@ -362,11 +402,26 @@ byte for byte (CRLF normalized) and the exit status `name.exit` (0 when absent).
 `_` are helpers, not cases. The corpus is language-neutral on purpose: any implementation of cmd
 — this one, Polypiler's batch frontend, the real cmd.exe — can be run against it.
 
-The **oracle** is Wine's `cmd` (LGPL-2.1-or-later): `cargo test -- --ignored` runs every case under
-`wine cmd /c` as well. Where Wine is known to differ from cmd.exe, the case says so in a
+The **ground truth** is Windows' own cmd.exe: on Windows, `cargo test -- --ignored` runs every case
+under `%SystemRoot%\System32\cmd.exe /d /c` too, and with `CORPUS_RECORD=<folder>` writes what it
+printed there as `name.out`/`name.exit` — that is how a new case gets recorded (CI keeps the folder
+as the `cmd-exe-corpus` artifact). A case may also be a `.cmd` file, which cmd.exe treats slightly
+differently from a `.bat` (§5.3).
+
+The **oracle** that runs anywhere is Wine's `cmd` (LGPL-2.1-or-later): `cargo test -- --ignored` runs
+every case under `wine cmd /c` as well. Where Wine is known to differ from cmd.exe, the case says so in a
 `:: wine-differs: <what>` line and is skipped by the oracle; the recorded output is cmd.exe's. Where
 only older Wine versions are wrong, the case says `:: wine-min: <major> (<what>)` and the oracle skips
 it on a Wine older than that.
+
+`tests/corpus-command/name.bat` is the COMMAND.COM corpus: each case runs as `TEST.BAT` (so `%0`
+agrees) under `command /c TEST.BAT` beside the `_*.bat` helpers, and stdout must equal `name.out`,
+**recorded from MS-DOS 6.22**. Its oracle boots MS-DOS in QEMU: with `CMD_DOS_IMAGE` naming a raw
+hard-disk image with MS-DOS installed (not shipped — it is Microsoft's software; MS-DOS 6.22's
+Virtual PC disk converted with `qemu-img convert -O raw`) and `CMD_QEMU` or `qemu-system-i386` on the
+path, `cargo test -- --ignored` copies each case in with mtools, lets `AUTOEXEC.BAT` run it and reads
+the output back; `CORPUS_RECORD` keeps what MS-DOS printed. CI has no image, so it runs only the
+recorded comparison.
 
 The `polypiler-*.bat` cases are Polypiler's batch fixtures (`tests/fixtures/batch`, same author,
 LGPL-3.0-or-later), taken over unchanged apart from a `wine-differs` line where needed.
@@ -379,6 +434,12 @@ Following the sourcing ladder of `AGENTS.md`:
    corpus. No code was taken over; where its behaviour differs from cmd.exe, cmd.exe wins (§9).
    Wine's `fc` comparison (longest common subsequence, one line of context each side) is ported to
    Rust with attribution; Wine's `attrib` gives the flag columns and the `user.DOSATTRIB` format.
+   **Microsoft's MS-DOS 4.0 source** (`github.com/microsoft/MS-DOS`, MIT, compatible): COMMAND.COM's
+   `GOTO` label search (`TBATCH2.ASM`) and its message texts (`COMMAND.SKL`) give the COMMAND
+   dialect's rules of §1; no code was taken over (it is 8086 assembly).
+   **MS-DOS 6.22 itself**, booted in QEMU, is the ground truth for the COMMAND dialect (§9).
+   **Windows' own cmd.exe** is the ground truth: CI runs the whole corpus under it on
+   `windows-latest` and keeps what it printed (§9).
 2. ReactOS and FreeDOS command interpreters (GPL): not consulted.
 3. Microsoft's command reference (`learn.microsoft.com/windows-server/administration/windows-commands`)
    for the documented syntax of every command and switch; the MS-DOS 6.22 help (`HELP.COM`) and

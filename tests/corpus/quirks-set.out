@@ -1,0 +1,22 @@
+[a b   ]
+[quoted]
+[a"b]
+["kept quotes"]
+QZ_A=1
+QZ_B=2
+QZ_C=3
+QZ_B=2
+QZ_C=3
+missing errorlevel 1
+[ ]
+undefined
+q=[] errorlevel 1
+q=[line1]
+prompt> 
+q=[line1]
+q stays [keep]
+[a=b]
+[v]
+bad name errorlevel 1
+[1]
+[789]

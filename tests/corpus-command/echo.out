@@ -1,0 +1,10 @@
+ECHO is off
+
+dot
+  leading
+"quoted"
+100%
+
+>echo
+ECHO is on
+end

@@ -1,0 +1,23 @@
+redirect-echo: 1
+ren: 0
+move: 0
+rd: 0
+dir-hit: 0
+cls: 1
+color: 1
+break: 1
+rem: 1
+vol: 0
+path: 1
+prompt: 1
+set: 1
+endlocal: 1
+cd-show: 0
+chcp: 0
+call-echo: 0
+mklink: 0
+assoc: 1
+date: 0
+time: 0
+md-ok: 0
+md-exists: 1

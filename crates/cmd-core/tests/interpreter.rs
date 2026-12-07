@@ -305,7 +305,9 @@ fn programs_receive_their_arguments_split_by_the_c_runtime_rules() {
 fn an_unknown_command_sets_errorlevel_9009() {
     let host = given();
     let mut i = interpreter(&host, Options::default());
-    assert_eq!(i.run_line("nosuchthing"), 9009);
+    // `cmd /c nosuchthing` itself returns 1; ERRORLEVEL is 9009.
+    assert_eq!(i.run_line("nosuchthing"), 1);
+    assert_eq!(i.run_line("exit /b %errorlevel%"), 9009);
     assert!(host.stderr().starts_with("'nosuchthing' is not recognized"));
 }
 
@@ -331,7 +333,8 @@ fn echo_on_shows_each_command_after_the_prompt() {
     host.file("C:\\tools\\script.bat", "echo hi\n@echo quiet\n");
     let mut i = Interpreter::new(host.clone(), Environment::new(), "C:\\work", Options::default());
     i.run_batch("C:\\tools\\script.bat", "script", "");
-    assert_eq!(host.stdout(), "\nC:\\work>echo hi\nhi\nquiet\n");
+    // cmd.exe re-renders the command: a trailing blank after its arguments.
+    assert_eq!(host.stdout(), "\nC:\\work>echo hi \nhi\nquiet\n");
 }
 
 #[test]
@@ -348,7 +351,7 @@ fn command_com_has_no_extensions() {
     host.file("C:\\tools\\script.bat", "@echo off\nsetlocal\nset /a x=1+1\necho [%x%]\n");
     let mut i = interpreter(&host, Options { dialect: Dialect::Command, ..Options::default() });
     i.run_batch("C:\\tools\\script.bat", "script", "");
-    assert!(host.stderr().starts_with("'setlocal' is not recognized"));
+    assert!(host.stderr().starts_with("Bad command or file name"));
     assert_eq!(host.stdout(), "[]\n");
 }
 

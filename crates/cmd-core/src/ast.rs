@@ -86,6 +86,8 @@ pub struct ForNode {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Node {
     Empty,
+    /// `REM text`: does nothing, but ECHO ON shows it.
+    Rem(String),
     Simple(Simple),
     Block {
         body: Vec<Node>,

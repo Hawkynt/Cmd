@@ -1,0 +1,19 @@
+[:show] [a] [a] [b]
+[:show] ["q 1"] [q 1] [two]
+at lbl2
+val
+val-copy
+after missing label errorlevel 1
+after shift [b] [a b c d]
+after shift/2 [a] [b] [d]
+code 5
+chained
+at blk
+loop 1
+broke out
+a^b
+100%
+built
+built
+first dup
+end

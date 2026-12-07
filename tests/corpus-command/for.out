@@ -1,0 +1,13 @@
+[a]
+[b]
+[c]
+[1]
+[2]
+[3]
+[4]
+file TEST.BAT
+[literal]
+[x] [%a]
+["q]
+[w"]
+end

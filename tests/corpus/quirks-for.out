@@ -1,0 +1,55 @@
+[a]
+["b c"]
+[d]
+[e]
+[f]
+[g]
+[h]
+literal [literal]
+l 5
+l 3
+l 1
+space 1
+space 2
+space 3
+[b][c][d,e]
+[x][y][]
+[  lead]
+[lead]
+[x y  ]
+[one][two three]
+order [1][3]
+[ value]
+default [first]
+default [spaced]
+default [#hash]
+default [last]
+eol [first]
+eol [;comment]
+eol [  spaced]
+eol [last]
+skip [  spaced]
+skip [#hash]
+skip [last]
+[from command]
+usebackq [first]
+usebackq [spaced]
+usebackq [#hash]
+usebackq [last]
+piped [last]
+[a][b]
+nested 1x
+nested 1y
+nested 2x
+nested 2y
+case [1][%A]
+odd [q]
+tilde [t]
+dir QZdirA
+dir QZdirB
+found b
+word one
+word two
+word three
+1 13 26
+bang [a!b]

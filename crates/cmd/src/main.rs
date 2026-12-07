@@ -10,6 +10,7 @@ mod mkfs;
 mod os_host;
 mod os_version;
 mod processes;
+mod shellenv;
 mod sysinfo;
 mod volumes;
 
@@ -25,6 +26,7 @@ const HELP: &str = "Starts a new instance of the command interpreter.
 
 CMD [/C | /K] [/Q] [/D] [/P] [/E:ON | /E:OFF] [/V:ON | /V:OFF] [command]
 CMD script.bat [arguments]
+CMD --shell-init bash|zsh|sh|fish
 
 /C      Carries out the command specified by string and then terminates
 /K      Carries out the command specified by string but remains
@@ -36,6 +38,9 @@ CMD script.bat [arguments]
 /E:OFF  Disable command extensions (default for command)
 /V:ON   Enable delayed environment variable expansion using ! as delimiter
 /V:OFF  Disable delayed environment expansion (default)
+--shell-init  Prints a shell function `cmd` for the startup file of a Unix shell, so that what a
+        batch file SETs and where it CDs stays in the calling shell, as on Windows:
+        eval \"$(cmd --shell-init bash)\"   or   cmd --shell-init fish | source
 
 Drive letters map to host directories: Z: is / unless CMD_DRIVES says otherwise
 (e.g. CMD_DRIVES=\"C=/home/me/c;D=/mnt/data\"). Windows programs (.exe) are run
@@ -94,6 +99,20 @@ fn run() -> i32 {
                 println!("{HELP}");
                 return 0;
             }
+            "--SHELL-INIT" => {
+                let shell = argv.get(i + 1).map(String::as_str).unwrap_or("sh");
+                let exe = std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or("cmd".into());
+                return match shellenv::init_script(shell, &exe) {
+                    Some(text) => {
+                        print!("{text}");
+                        0
+                    }
+                    None => {
+                        eprintln!("cmd: no shell integration for {shell} (bash, zsh, sh, fish)");
+                        1
+                    }
+                };
+            }
             "--VERSION" => {
                 println!("cmd {}", env!("CARGO_PKG_VERSION"));
                 return 0;
@@ -140,7 +159,10 @@ fn run() -> i32 {
         Mode::Script(path, args) => {
             let host_path = std::path::absolute(&path).unwrap_or_else(|_| path.clone().into());
             let win = interp.host.drives.to_windows(&host_path);
-            interp.run_batch(&win, &path, &format!(" {args}"))
+            let before = snapshot(&interp);
+            let code = interp.run_batch(&win, &path, &format!(" {args}"));
+            export_environment(&interp, before);
+            code
         }
         Mode::Boot => {
             let config = match std::env::var_os("CMD_CONFIG") {
@@ -157,6 +179,36 @@ fn run() -> i32 {
             }
             interp.repl()
         }
+    }
+}
+
+type Snapshot = (Vec<(String, String)>, String);
+
+/// The environment and current directory, to see later what a batch file changed.
+fn snapshot(interp: &Interpreter<OsHost>) -> Snapshot {
+    let env = interp.env.iter().map(|(n, v)| (n.to_string(), v.to_string())).collect();
+    (env, interp.cwd().to_string())
+}
+
+/// With `CMD_ENV_EXPORT` set, writes the shell commands that replay what the batch file changed
+/// (spec §8, "Back to the calling shell").
+fn export_environment(interp: &Interpreter<OsHost>, before: Snapshot) {
+    let Some(file) = std::env::var_os("CMD_ENV_EXPORT") else { return };
+    let syntax = shellenv::Syntax::from_name(&std::env::var("CMD_ENV_EXPORT_SHELL").unwrap_or_default());
+    let drives = &interp.host.drives;
+    let host = |win: &str| drives.to_host(win).map(|p| p.to_string_lossy().into_owned());
+    let (env, cwd) = snapshot(interp);
+    let (cwd_before, cwd_after) = (host(&before.1).unwrap_or_default(), host(&cwd).unwrap_or_default());
+    let text = shellenv::replay(&before.0, &env, &cwd_before, &cwd_after, syntax, |name, value| {
+        if cfg!(windows) || !name.eq_ignore_ascii_case("PATH") {
+            return value.to_string();
+        }
+        let dirs: Vec<String> =
+            value.split(';').filter(|d| !d.is_empty()).map(|d| host(d).unwrap_or_else(|| d.to_string())).collect();
+        dirs.join(":")
+    });
+    if let Err(e) = std::fs::write(&file, text) {
+        eprintln!("cmd: cannot write CMD_ENV_EXPORT: {e}");
     }
 }
 
