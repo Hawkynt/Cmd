@@ -46,9 +46,13 @@ arguments for native programs, and provides the handful of Windows console tools
 - **`SET /A`** with all operators and 32-bit wrap-around, `SET /P`, substring and replacement edits.
 - **All `FOR` forms** — plain, `/D`, `/R`, `/L` and `/F` with `tokens`, `delims`, `skip`, `eol`,
   `usebackq`, files, strings and command output.
-- **Redirection and pipes** — `>`, `>>`, `<`, `2>&1`, `NUL`; each side of a pipe runs isolated, as
-  in cmd.
-- **The file commands** — `DIR`, `COPY`, `MOVE`, `REN`, `DEL`, `MD`, `RD`, `TYPE`, `CD`, `PUSHD`.
+- **Redirection and streaming pipes** — `>`, `>>`, `<`, `2>&1`, `NUL`; each side of a pipe runs
+  isolated, as in cmd, and programs on either side stream (`yes | head -n 2` ends at once).
+- **The file commands** — `DIR`, `COPY`, `MOVE`, `REN`, `DEL`, `MD`, `RD`, `TYPE`, `CD`, `PUSHD`,
+  `MKLINK`, plus `XCOPY` and `ROBOCOPY`.
+- **The Windows tools batch files lean on** — `FIND`, `FINDSTR`, `SORT`, `MORE`, `WHERE`,
+  `TIMEOUT`, `CHOICE`, `TASKLIST`, and `PING`, whose loopback answers keep the
+  `ping -n 6 127.0.0.1 >nul` wait at five seconds.
 - **Linux-ready** — drive letters, case-insensitive paths, `#!/usr/bin/env cmd` shebangs, argument
   translation for native programs, `CMD_EXE_RUNNER=wine` for the odd `.exe`.
 - **COMMAND.COM** — start it as `command` and extensions are off, as in DOS.
@@ -63,9 +67,9 @@ The full rule-by-rule list is [`docs/SPEC.md`](docs/SPEC.md); this is the summar
 | [Delayed expansion](https://ss64.com/nt/delayedexpansion.html) (`!VAR!`) | ⚠️ | per command rather than per token | [setlocal](https://learn.microsoft.com/windows-server/administration/windows-commands/setlocal) |
 | Blocks, `IF`, `FOR`, `GOTO`, `CALL` | ✅ | | [for](https://learn.microsoft.com/windows-server/administration/windows-commands/for) |
 | Redirection | ✅ | | [redirection](https://learn.microsoft.com/previous-versions/windows/it-pro/windows-xp/bb490982(v=technet.10)) |
-| Pipes | ⚠️ | the left side is buffered, not streamed | |
-| Internal commands | ⚠️ | `ASSOC`, `FTYPE`, `MKLINK` missing; `DIR` and `COPY` partial | [commands](https://learn.microsoft.com/windows-server/administration/windows-commands/windows-commands) |
-| Applets (`find`, `findstr`, `sort`, `more`, `where`, `timeout`) | ⚠️ | common switches | |
+| Pipes | ⚠️ | programs stream; two internal sides run one after the other | |
+| Internal commands | ⚠️ | `DIR` and `COPY` partial; `ASSOC`/`FTYPE` last for the session | [commands](https://learn.microsoft.com/windows-server/administration/windows-commands/windows-commands) |
+| Applets (`find`, `findstr`, `sort`, `more`, `where`, `timeout`, `choice`, `xcopy`, `robocopy`, `tasklist`, `ping`) | ⚠️ | common switches | |
 | ECHO ON command echo | ⚠️ | shows the expanded line, not cmd's re-rendering | |
 | OEM code pages | — | input is UTF-8 or Latin-1 | |
 
@@ -127,7 +131,8 @@ where drive letters become directories and case-insensitive lookup happens. The 
 
 ## ⚠️ Limitations
 
-- A pipe buffers its left side completely before the right side starts.
+- When both sides of a pipe are internal (built-ins, applets, blocks), the left side runs to the end
+  before the right side starts; any program in a pipe streams.
 - Exit statuses above 255 are truncated by Unix (`9009` arrives as `49`).
 - Console colors, `TITLE` outside a terminal and `PAUSE`'s single-key wait are approximations.
 - The `.bat`/`.cmd` difference in when built-ins clear `ERRORLEVEL` is not modelled.
