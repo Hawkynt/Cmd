@@ -371,7 +371,8 @@ other dialect the name falls through to program lookup like any unknown command.
   inserted medium without asking; a disk image is attached with `udisksctl loop-setup` first. When
   that fails — an empty drive, no udisks, no permission — the drive stays *not ready*.
 - **SUBST and JOIN** change the drive map for the session only; nothing outside the interpreter sees
-  them.
+  them. (On Windows, which resolves drive letters itself, COMMAND's `SUBST` makes a system
+  substitution, as `subst.exe` does.)
 - **Case.** A path component that does not exist with its exact spelling is matched
   case-insensitively, so `CALL Lib\Helper.BAT` finds `lib/helper.bat`.
 - **Environment.** `PATH` is shown in Windows form (`Z:\usr\bin;…`) and handed back to programs in

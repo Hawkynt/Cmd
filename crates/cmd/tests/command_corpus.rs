@@ -107,8 +107,25 @@ fn command_corpus_matches_ms_dos() {
             .stdin(std::process::Stdio::null())
             .output()
             .expect("run command");
+        drop_substitutions();
         Some(String::from_utf8_lossy(&out.stdout).into_owned())
     });
+}
+
+/// On Windows a `SUBST` is the system's and outlives the case; remove what a case left behind, so
+/// the next one can take the same letter.
+fn drop_substitutions() {
+    if !cfg!(windows) {
+        return;
+    }
+    let Ok(out) = Command::new("subst").output() else { return };
+    for line in String::from_utf8_lossy(&out.stdout).lines() {
+        if let Some((from, to)) = line.split_once(" => ")
+            && to.contains("command-corpus")
+        {
+            let _ = Command::new("subst").args([&from[..2], "/D"]).status();
+        }
+    }
 }
 
 /// The oracle: MS-DOS itself, booted in QEMU from the disk image `CMD_DOS_IMAGE` (a raw image of a

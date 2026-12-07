@@ -538,6 +538,17 @@ impl Host for OsHost {
     }
 
     fn substitute(&mut self, drive: char, target: Option<&str>) -> io::Result<()> {
+        // Windows resolves drive letters itself: a substitution there is the system's, as
+        // `subst.exe` makes it.
+        if cfg!(windows) {
+            let letter = format!("{drive}:");
+            let args: Vec<&str> = match target {
+                Some(win) => vec![&letter, win],
+                None => vec![&letter, "/D"],
+            };
+            let status = Command::new("subst").args(&args).stdout(Stdio::null()).stderr(Stdio::null()).status()?;
+            return if status.success() { Ok(()) } else { Err(io::ErrorKind::AlreadyExists.into()) };
+        }
         match target {
             Some(win) => {
                 let dir = self.host_path(win)?;
@@ -552,6 +563,17 @@ impl Host for OsHost {
     }
 
     fn substitutions(&self) -> Vec<(char, String)> {
+        // `subst.exe` lists `R:\: => C:\dir`.
+        if cfg!(windows) {
+            let Ok(out) = Command::new("subst").output() else { return Vec::new() };
+            return String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .filter_map(|l| {
+                    let (from, to) = l.split_once(" => ")?;
+                    Some((from.chars().next()?.to_ascii_uppercase(), to.trim().to_string()))
+                })
+                .collect();
+        }
         let joins = self.drives.substitutions();
         joins.into_iter().map(|(l, p)| (l, self.drives.to_windows(&p))).collect()
     }
