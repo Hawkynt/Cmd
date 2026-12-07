@@ -1,0 +1,29 @@
+@echo off
+echo
+echo.
+echo(
+echo:colon
+echo/slash
+echo.dot
+echo;semi
+echo,comma
+echo=equals
+echo+plus
+echo   three leading spaces
+echo "quoted & stuff | here"
+echo ^<tag^> ^& ^| ^^ ^%%
+echo 100%%
+echo a^
+b
+echo multi^
+ line^
+ caret
+echo %%~nx0
+echo.off
+echo on
+echo
+echo off
+echo(on
+echo ^"caret quote & inside"
+echo "unclosed ^& here
+echo end

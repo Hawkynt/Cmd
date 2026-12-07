@@ -6,7 +6,8 @@ name: CI
 # release.yml runs this as its own first gate. See CONTRIBUTING.md, "The merge train".
 #
 # Every test tier runs somewhere: the fast tier on every OS, the #[ignore]d tiers (the Wine oracle,
-# category ExternalInterop) on Linux, where Wine is installable.
+# category ExternalInterop) on Linux, where Wine is installable, and the cmd.exe oracle (the corpus
+# run under Windows' own cmd.exe, also ExternalInterop) on Windows.
 on:
   workflow_call: {}
   workflow_dispatch: {}
@@ -37,6 +38,18 @@ jobs:
         if: matrix.os == 'ubuntu-latest'
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test --all
+      - name: The corpus under Windows' own cmd.exe (the ground truth)
+        if: matrix.os == 'windows-latest'
+        env:
+          CORPUS_RECORD: ${{ runner.temp }}/corpus-record
+        run: cargo test --test corpus -- --ignored corpus_agrees_with_windows_cmd
+      # What cmd.exe printed for every case, to record a new case from the real thing.
+      - uses: actions/upload-artifact@v4
+        if: always() && matrix.os == 'windows-latest'
+        with:
+          name: cmd-exe-corpus
+          path: ${{ runner.temp }}/corpus-record
+          if-no-files-found: ignore
 
   oracle:
     runs-on: ubuntu-latest

@@ -1,0 +1,19 @@
+[quirks-tilde] [.bat] [quirks-tilde.bat]
+dp0 is the current folder
+f0 is the full path
+d0 is the drive
+p0 ends with [\]
+1=["with space.txt"] ~1=[with space.txt] ~n1=[with space] ~x1=[.txt]
+2=[plain] ~2=[plain]
+3=["a"b" ""] ~3=[ab ]
+4=[] ~4=[]
+5=[] *=["with space.txt" plain "a"b" ""]
+[C:] [\dir one\] [file.name] [.ext] [file.name.ext] [C:\dir one\]
+trailing slash: [b] [b]
+dotfile: [] [.bashrc]
+noext: [noext] []
+normalized
+size [5] name [size.txt]
+found.txt found on MYP
+missing.txt: []
+folder full path
