@@ -305,14 +305,14 @@ fn ping_to_the_loopback_address_waits_a_second_between_echoes() {
     assert_eq!(cmd.errorlevel, 0);
 }
 
-// Given console keys, CHOICE beeps at keys that are not choices and sets the index of the one taken.
+// Given console keys, CHOICE skips keys that are not choices and sets the index of the one taken.
 #[test]
 fn choice_reads_keys_from_the_console() {
     let host = given();
     host.0.borrow_mut().keys = vec![Key::Pressed('q'), Key::Pressed('B')];
     let mut cmd = interpreter(&host, Options::default());
     cmd.run_line("choice /c abc /m \"Pick\"");
-    assert_eq!(host.stdout(), "Pick [A,B,C]?\x07B\n");
+    assert_eq!(host.stdout(), "Pick [A,B,C]?B\n");
     assert_eq!(cmd.errorlevel, 2);
 }
 

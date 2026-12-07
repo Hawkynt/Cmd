@@ -128,8 +128,11 @@ pub(super) fn choice<H: Host>(me: &mut Interpreter<H>, rest: &str, io: &Io) -> F
         match key {
             Key::Pressed(c) => match index_of(c) {
                 Some(i) => return take(me, i),
-                // A key that is not a choice is refused with a beep, as on Windows.
-                None if c != '\n' && c != '\r' => me.out(io, "\x07"),
+                // A key that is not a choice is refused with a beep at the console, as on Windows;
+                // the beep never goes into the output stream.
+                None if matches!(io.stdin, Source::Console) && me.host.is_interactive() => {
+                    me.host.console_write(true, b"\x07")
+                }
                 None => {}
             },
             Key::TimedOut | Key::End => {

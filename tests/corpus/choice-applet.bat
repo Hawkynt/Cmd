@@ -1,4 +1,5 @@
 @echo off
+:: wine-differs: Wine writes a BEL into the output for a refused key; Windows' choice.exe beeps at the console
 echo n| choice /c yn
 echo el=%errorlevel%
 echo b| choice /c abc /m "Pick one"

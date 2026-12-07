@@ -7,5 +7,5 @@ el=1
 [Y,N]?N
 el=2
 [Y,N]?el=255
-[X,Y,Z]?Z
+[X,Y,Z]?Z
 el=3
