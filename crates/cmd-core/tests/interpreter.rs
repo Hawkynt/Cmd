@@ -501,6 +501,27 @@ fn xcopy_asks_before_overwriting() {
     assert_eq!(host.0.borrow().files["C:\\WORK\\OUT\\A.TXT"].1.as_deref(), Some(&b"new"[..]));
 }
 
+// Given a CONFIG.SYS with a startup menu, when COMMAND.COM boots and the user picks 1, then
+// %CONFIG% names the chosen block, the common and chosen SET lines are set and AUTOEXEC.BAT runs.
+#[test]
+fn booting_shows_the_startup_menu_and_runs_autoexec() {
+    let host = given();
+    host.file(
+        "C:\\CONFIG.SYS",
+        "[menu]\r\nmenuitem=Normal, Normal start\r\nmenuitem=Games\r\nmenudefault=Games,5\r\n[common]\r\nSET TEMP=C:\\TEMP\r\n\
+         [Normal]\r\nSET MODE=normal\r\n[Games]\r\nSET MODE=games\r\n",
+    );
+    host.file("C:\\AUTOEXEC.BAT", "@echo off\r\necho %CONFIG% %MODE% %TEMP%\r\n");
+    host.0.borrow_mut().lines = vec!["1".into()];
+    let mut i = interpreter(&host, Options { dialect: Dialect::Command, ..Options::default() });
+    i.boot("C:\\CONFIG.SYS");
+    assert_eq!(
+        host.stdout(),
+        "\n   MS-DOS 6.22 Startup Menu\n   ════════════════════════\n\n   1. Normal start\n   2. Games\n\n   Enter a choice: 2\n\
+         Normal normal C:\\TEMP\n"
+    );
+}
+
 // Given a formattable floppy image in A:, FORMAT /Q /V:games /Y makes FAT with the label upper-cased
 // and the serial from the clock, and prints cmd.exe's summary; C: and unknown file systems are refused.
 #[test]

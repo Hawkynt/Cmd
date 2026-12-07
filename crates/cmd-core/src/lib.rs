@@ -14,6 +14,7 @@ pub mod expand;
 pub mod host;
 pub mod interp;
 pub mod parse;
+pub mod startup;
 pub mod winpath;
 
 mod applets;
