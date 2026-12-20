@@ -106,6 +106,19 @@ cargo install --git https://github.com/Hawkynt/Cmd cmd
 
 For the COMMAND.COM dialect, link or copy the binary as `command`.
 
+On Linux and macOS two scripts do this for you. Each installs `cmd` and a `command` link into
+`~/.local/bin` (`--bin-dir DIR` to change it):
+
+```bash
+./install.sh                                   # build this checkout and install it
+curl -fsSL https://raw.githubusercontent.com/Hawkynt/Cmd/main/update.sh | sh   # newest release
+```
+
+Once installed, `cmd` keeps itself current: `cmd --update` installs the newest release when it is
+newer (`--channel nightly` for nightlies, `--force` to reinstall), and `cmd --update-from-source`
+clones the repository, builds it and installs that. Both work in a temporary folder under
+`~/.cache/cmd` that they remove again.
+
 ## 🚀 Quick start
 
 ```bash

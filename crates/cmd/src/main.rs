@@ -16,6 +16,7 @@ mod os_version;
 mod processes;
 mod shellenv;
 mod sysinfo;
+mod update;
 mod volumes;
 
 use std::path::Path;
@@ -31,6 +32,8 @@ const HELP: &str = "Starts a new instance of the command interpreter.
 CMD [/C | /K] [/Q] [/D] [/P] [/E:ON | /E:OFF] [/V:ON | /V:OFF] [command]
 CMD script.bat [arguments]
 CMD --shell-init bash|zsh|sh|fish
+CMD --update [--channel stable|nightly] [--force] [--no-link]
+CMD --update-from-source [--no-link]
 
 /C      Carries out the command specified by string and then terminates
 /K      Carries out the command specified by string but remains
@@ -45,6 +48,8 @@ CMD --shell-init bash|zsh|sh|fish
 --shell-init  Prints a shell function `cmd` for the startup file of a Unix shell, so that what a
         batch file SETs and where it CDs stays in the calling shell, as on Windows:
         eval \"$(cmd --shell-init bash)\"   or   cmd --shell-init fish | source
+--update  Installs the newest release from GitHub over this cmd when it is newer (update.sh)
+--update-from-source  Clones the repository, builds it and installs it over this cmd (install.sh)
 
 Drive letters map to host directories: Z: is / unless CMD_DRIVES says otherwise
 (e.g. CMD_DRIVES=\"C=/home/me/c;D=/mnt/data\"). Windows programs (.exe) are run
@@ -173,6 +178,8 @@ fn run() -> i32 {
                     }
                 };
             }
+            "--UPDATE" => return update::run(update::Source::Release, &argv[i + 1..]),
+            "--UPDATE-FROM-SOURCE" => return update::run(update::Source::Repository, &argv[i + 1..]),
             "--VERSION" => {
                 println!("cmd {}", env!("CARGO_PKG_VERSION"));
                 return 0;

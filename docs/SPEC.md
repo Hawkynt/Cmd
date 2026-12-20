@@ -420,6 +420,34 @@ other dialect the name falls through to program lookup like any unknown command.
   `MODE CON` reports the terminal's size, 80 × 25 when there is none. `CLIP` writes to the file
   `CMD_CLIPBOARD` names when set, else uses `pbcopy` (macOS), `wl-copy` (Wayland), `xclip` or `xsel`
   (X11), and failing those the terminal's clipboard escape (OSC 52) on `/dev/tty`.
+- **Installing and updating.** Two scripts in the repository root install the binary on a Unix
+  host; both need only a POSIX `sh`.
+  - `install.sh [--bin-dir DIR] [--no-link]` builds the checkout it lives in
+    (`cargo build --release --locked -p cmd`) and installs `cmd` into `DIR` (default
+    `$CMD_BIN_DIR`, else `~/.local/bin`), with a symbolic link `command` beside it for the COMMAND
+    dialect (`--no-link` leaves it out). It records what it installed in `DIR/.cmd-release`:
+    `tag=source-<short commit>` and `date=<commit date as YYYYMMDD>`.
+  - `update.sh [--bin-dir DIR] [--channel stable|nightly] [--force] [--no-link]` downloads the
+    release package for this host (`cmd-linux-x64.tar.gz`, `cmd-macos-arm64.tar.gz`,
+    `cmd-macos-x64.tar.gz`) and installs it the same way, recording the release's tag and date.
+    `stable` (the default) takes the newest release that is not a prerelease, or the newest nightly
+    while there is none; `nightly` takes the newest release of any kind. The date is the one in
+    the tag (`vYYYYMMDD`, `nightly-YYYYMMDD`): only a release **newer** than the recorded date is
+    installed (*cmd is up to date (tag).*), unless `--force`. The downloaded binary must answer
+    `--version` before it replaces anything. A host without a package (*No release package for
+    os-arch; build it with cmd --update-from-source.*) and a failed download end with exit code 1.
+    It downloads with `curl`, else `wget`, and works in a folder under `$XDG_CACHE_HOME/cmd`
+    (`~/.cache/cmd`), removed when it ends. `CMD_RELEASES_API`, `CMD_DOWNLOAD_URL` and
+    `CMD_PLATFORM` (`linux-x64`, …) override where it looks and what it takes.
+  - Both replace the binary atomically (a copy beside it, then a rename), so a running `cmd` can
+    replace itself.
+  - `cmd --update [options]` fetches `update.sh` from the repository's `main` branch
+    (`CMD_UPDATE_SCRIPT_URL` overrides) into a new folder under `$XDG_CACHE_HOME/cmd`, runs it with
+    `--bin-dir` set to the folder of the running binary and the given options, and removes the folder
+    again, also on failure. `cmd --update-from-source [options]` does the same with a shallow
+    `git clone` of the repository (`CMD_REPO_URL` overrides) and its `install.sh`. The exit code is
+    the script's; a missing `curl`/`wget` or `git` reports *cmd: x is not installed.* (exit 1). On
+    Windows both report *cmd: --update is only available on Unix hosts.* (exit 1).
 - **Startup files.** `command /p` (and `cmd /p`) emulates booting MS-DOS 6: it reads `CONFIG.SYS` from
   `C:\` (or `CMD_CONFIG`). With a `[MENU]` block it shows *Startup Menu*, numbered `MENUITEM=block[,text]`
   entries and `SUBMENU=block[,text]` entries (which open that block's own menu), *Enter a choice:*
