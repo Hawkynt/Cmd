@@ -732,6 +732,9 @@ impl<H: Host> Interpreter<H> {
         let (flags, patterns) = switches(rest);
         let quiet = flags.iter().any(|f| f == "Q");
         let recursive = flags.iter().any(|f| f == "S");
+        let force = flags.iter().any(|f| f == "F");
+        let each = flags.iter().any(|f| f == "P");
+        let filter = AttributeFilter::from_switches(&flags);
         if patterns.is_empty() {
             return self.fail(io, "The syntax of the command is incorrect.");
         }
@@ -741,16 +744,15 @@ impl<H: Host> Interpreter<H> {
                 full = winpath::join(&full, "*");
             }
             let (dir, pattern) = (winpath::parent(&full), winpath::file_name(&full).to_string());
-            if !quiet && (pattern == "*" || pattern == "*.*") {
-                self.out(io, &format!("{}, Are you sure (Y/N)? ", winpath::join(&dir, "*")));
-                let answer = self.read_line(io).unwrap_or_default();
-                if !answer.trim().eq_ignore_ascii_case("y") {
+            if !quiet && !each && (pattern == "*" || pattern == "*.*") {
+                let question = format!("{}, Are you sure (Y/N)? ", winpath::join(&dir, "*"));
+                if !crate::applets::ask_yes_no(self, io, &question) {
                     continue;
                 }
             }
             let mut dirs = vec![dir];
             let mut i = 0;
-            let mut deleted = 0;
+            let mut matched = 0;
             while i < dirs.len() {
                 let d = dirs[i].clone();
                 if recursive {
@@ -758,20 +760,47 @@ impl<H: Host> Interpreter<H> {
                         self.matching(&d, "*", Some(true)).into_iter().map(|s| winpath::join(&d, &s)).collect();
                     dirs.extend(subs);
                 }
-                for name in self.matching(&d, &pattern, Some(false)) {
-                    let path = winpath::join(&d, &name);
+                // Hidden and system files match too; the attribute filter decides about them.
+                let mut entries: Vec<crate::host::DirEntry> = self
+                    .host
+                    .read_dir(&d)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|e| !e.info.is_dir && winpath::wildcard_match(&pattern, &e.name))
+                    .collect();
+                entries.sort_by_key(|e| e.name.to_lowercase());
+                for entry in entries {
+                    matched += 1;
+                    let path = winpath::join(&d, &entry.name);
+                    let info = entry.info;
+                    if !filter.matches(&info) {
+                        continue;
+                    }
+                    if each && !crate::applets::ask_yes_no(self, io, &format!("{path}, Delete (Y/N)? ")) {
+                        continue;
+                    }
+                    if info.readonly {
+                        if !force {
+                            // cmd.exe names the file on stdout and refuses on stderr.
+                            self.outln(io, &path);
+                            self.errln(io, "Access is denied.");
+                            continue;
+                        }
+                        let attributes = crate::host::Attributes { readonly: false, ..attributes_of(&info) };
+                        let _ = self.host.set_attributes(&path, attributes);
+                    }
                     if self.host.remove_file(&path).is_ok() {
-                        deleted += 1;
                         if recursive && !quiet {
                             self.outln(io, &format!("Deleted file - {path}"));
                         }
                     } else {
-                        self.errln(io, &format!("{path}\nAccess is denied."));
+                        self.outln(io, &path);
+                        self.errln(io, "Access is denied.");
                     }
                 }
                 i += 1;
             }
-            if deleted == 0 {
+            if matched == 0 {
                 // DEL reports a miss but leaves ERRORLEVEL alone, as cmd does.
                 self.errln(io, &format!("Could Not Find {full}"));
             }
@@ -1300,6 +1329,59 @@ fn is_url(s: &str) -> bool {
 
 use std::io::Write as _;
 
+/// The `/A[[:]attributes]` selection of DIR and DEL: each letter (`D R H S A I L O`) must be
+/// set, or with `-` before it clear. Without `/A` hidden and system files are left out; `/A`
+/// alone takes everything.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct AttributeFilter {
+    wanted: Vec<(char, bool)>,
+}
+
+impl AttributeFilter {
+    /// The filter the switches give (`A`, `A:HS`, `A-D`, …, as `switches` upper-cases them).
+    pub(crate) fn from_switches(flags: &[String]) -> Self {
+        match flags.iter().rev().find(|f| f.starts_with('A')) {
+            Some(f) => Self::parse(f[1..].trim_start_matches(':')),
+            None => AttributeFilter { wanted: vec![('H', false), ('S', false)] },
+        }
+    }
+
+    fn parse(spec: &str) -> Self {
+        let mut wanted = Vec::new();
+        let mut negate = false;
+        for c in spec.chars() {
+            match c.to_ascii_uppercase() {
+                '-' => negate = true,
+                l @ ('D' | 'R' | 'H' | 'S' | 'A' | 'I' | 'L' | 'O') => {
+                    wanted.push((l, !negate));
+                    negate = false;
+                }
+                _ => negate = false,
+            }
+        }
+        AttributeFilter { wanted }
+    }
+
+    pub(crate) fn matches(&self, info: &crate::host::FileInfo) -> bool {
+        self.wanted.iter().all(|&(letter, set)| {
+            let has = match letter {
+                'D' => info.is_dir,
+                'R' => info.readonly,
+                'H' => info.hidden,
+                'S' => info.system,
+                'A' => info.archive,
+                _ => false,
+            };
+            has == set
+        })
+    }
+}
+
+/// The DOS attributes a file has.
+fn attributes_of(info: &crate::host::FileInfo) -> crate::host::Attributes {
+    crate::host::Attributes { readonly: info.readonly, hidden: info.hidden, system: info.system, archive: info.archive }
+}
+
 /// How COPY treats a file: as text ending at the first Ctrl+Z, or as bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum CopyMode {
@@ -1440,6 +1522,20 @@ mod tests {
         assert_eq!(unquote_assignment("\"y=q\"rest"), "y=q");
         assert_eq!(unquote_assignment("\"a=\"b\" c"), "a=\"b");
         assert_eq!(unquote_assignment("x=1"), "x=1");
+    }
+
+    #[test]
+    fn attribute_filters() {
+        let file = |hidden, readonly| crate::host::FileInfo { hidden, readonly, ..Default::default() };
+        let none = AttributeFilter::from_switches(&[]);
+        assert!(none.matches(&file(false, true)));
+        assert!(!none.matches(&file(true, false)));
+        let all = AttributeFilter::from_switches(&["A".into()]);
+        assert!(all.matches(&file(true, false)));
+        let not_ro = AttributeFilter::from_switches(&["A:-R-H-S".into()]);
+        assert!(!not_ro.matches(&file(false, true)));
+        assert!(not_ro.matches(&file(false, false)));
+        assert!(AttributeFilter::from_switches(&["AH".into()]).matches(&file(true, false)));
     }
 
     #[test]

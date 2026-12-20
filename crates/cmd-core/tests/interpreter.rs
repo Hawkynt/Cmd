@@ -1443,3 +1443,16 @@ fn spawn_failures_speak_cmd_exe() {
         assert_eq!(host.stderr(), message);
     }
 }
+
+// ------------------------------------------------------------------ DEL /P (spec §6)
+
+#[test]
+fn del_p_asks_for_each_file() {
+    for (answer, kept) in [("n", true), ("y", false)] {
+        let host = given();
+        host.file("C:\\work\\a.txt", "x");
+        interpreter(&host, Options::default()).run_line(&format!("echo {answer}| del /p a.txt"));
+        assert_eq!(host.stdout(), format!("C:\\work\\a.txt, Delete (Y/N)? {answer}\n"));
+        assert_eq!(host.metadata("C:\\work\\a.txt").is_some(), kept, "{answer}");
+    }
+}
