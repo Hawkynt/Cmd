@@ -1,0 +1,174 @@
+[eof-deletion]
+Comparing files A.TXT and B.TXT
+***** A.TXT
+5
+6
+***** B.TXT
+*****
+
+
+[mid-deletion]
+Comparing files A.TXT and C.TXT
+***** A.TXT
+2
+3
+4
+5
+***** C.TXT
+2
+5
+*****
+
+
+[mid-insertion]
+Comparing files A.TXT and D.TXT
+***** A.TXT
+3
+4
+***** D.TXT
+3
+X
+Y
+4
+*****
+
+
+[first-line]
+Comparing files A.TXT and E.TXT
+***** A.TXT
+1
+2
+***** E.TXT
+Z
+2
+*****
+
+
+[last-line]
+Comparing files A.TXT and F.TXT
+***** A.TXT
+5
+6
+***** F.TXT
+5
+Z
+*****
+
+
+[two-changes]
+Comparing files A.TXT and G.TXT
+***** A.TXT
+1
+2
+3
+***** G.TXT
+1
+Q
+3
+*****
+
+***** A.TXT
+4
+5
+6
+***** G.TXT
+4
+R
+6
+*****
+
+
+[empty]
+Comparing files A.TXT and H.TXT
+***** A.TXT
+1
+2
+3
+4
+5
+6
+***** H.TXT
+*****
+
+
+Comparing files H.TXT and A.TXT
+***** H.TXT
+***** A.TXT
+1
+2
+3
+4
+5
+6
+*****
+
+
+[switches]
+Comparing files A.TXT and G.TXT
+***** A.TXT
+1
+2
+3
+***** G.TXT
+1
+Q
+3
+*****
+
+***** A.TXT
+4
+5
+6
+***** G.TXT
+4
+R
+6
+*****
+
+
+Comparing files A.TXT and G.TXT
+***** A.TXT
+    1:  1
+    2:  2
+    3:  3
+***** G.TXT
+    1:  1
+    2:  Q
+    3:  3
+*****
+
+***** A.TXT
+    4:  4
+    5:  5
+    6:  6
+***** G.TXT
+    4:  4
+    5:  R
+    6:  6
+*****
+
+
+[binary]
+Comparing files X1.TXT and X2.TXT
+00000001: 62 42
+
+[folder]
+Comparing files SUB\X.TXT and A.TXT
+***** SUB\X.TXT
+x
+***** A.TXT
+1
+2
+3
+4
+5
+6
+*****
+
+
+[errorlevels]
+Comparing files A.TXT and NONE.TXT
+FC: cannot open NONE.TXT - No such file or directory
+
+FC: Insufficient number of filespecs
+one name: errorlevel 1
