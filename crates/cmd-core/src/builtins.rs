@@ -1039,7 +1039,7 @@ impl<H: Host> Interpreter<H> {
 
     /// Expands a COPY/MOVE source into files.
     fn sources(&self, pattern: &str) -> Vec<String> {
-        let full = self.resolve_for_reading(pattern);
+        let full = self.resolve_for_finding(pattern);
         let name = winpath::file_name(&full).to_string();
         if is_nul(&full) {
             return vec![full];

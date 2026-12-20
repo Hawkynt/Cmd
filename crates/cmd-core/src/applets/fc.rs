@@ -217,6 +217,24 @@ pub fn fc<H: Host>(me: &mut Interpreter<H>, rest: &str, io: &Io) -> Flow {
         me.errln(io, "FC: Insufficient number of file specifications");
         return done(me, 2);
     };
+    if dos {
+        // FC.EXE of MS-DOS 6.22 finds its first file, so a wildcard matches and APPEND answers only
+        // with /X:ON, and opens its second (recorded). Each match is compared with the second file.
+        let full1 = me.resolve_for_finding(name1);
+        let dir = winpath::parent(&full1);
+        let folder = &name1[..name1.len() - winpath::file_name(name1).len()];
+        let found = me.matching(&dir, winpath::file_name(&full1), Some(false));
+        if found.is_empty() {
+            me.outln(io, &format!("File(s) not found : {}", name1.to_uppercase()));
+            return done(me, 0);
+        }
+        let path2 = me.resolve_for_reading(name2);
+        for f in found {
+            let shown = format!("{folder}{f}").to_uppercase();
+            compare_files(me, io, (&shown, &winpath::join(&dir, &f)), (&name2.to_uppercase(), &path2), binary, &o);
+        }
+        return done(me, 0);
+    }
     // fc.exe names the first file with its folder as typed and its name as it is spelled on disk,
     // the second in upper case (recorded; Wine keeps both as typed). The header comes before a
     // file that cannot be opened is reported.
@@ -231,23 +249,35 @@ pub fn fc<H: Host>(me: &mut Interpreter<H>, rest: &str, io: &Io) -> Flow {
         }
         _ => name1.clone(),
     };
-    // MS-DOS 6.22 upper-cases both names.
-    let name1 = &if dos { name1.to_uppercase() } else { name1 };
-    let name2 = &name2.to_uppercase();
+    let path2 = me.resolve_for_reading(name2);
+    let code = compare_files(me, io, (&name1, &full1), (&name2.to_uppercase(), &path2), binary, &o);
+    done(me, code)
+}
+
+/// Compares two files under the names FC shows for them: the header, then the report or the file
+/// that cannot be opened. Returns cmd's exit code (COMMAND's FC always exits with 0).
+fn compare_files<H: Host>(
+    me: &mut Interpreter<H>,
+    io: &Io,
+    (name1, path1): (&str, &str),
+    (name2, path2): (&str, &str),
+    binary: bool,
+    o: &Options,
+) -> i32 {
     me.outln(io, &format!("Comparing files {name1} and {name2}"));
     let mut data = Vec::new();
-    for name in [name1, name2] {
-        match me.host.read_file(&me.resolve_for_reading(name)) {
+    for (name, path) in [(name1, path1), (name2, path2)] {
+        match me.host.read_file(path) {
             Ok(bytes) => data.push(bytes),
             Err(_) => {
-                if dos {
+                if o.dos {
                     me.outln(io, &format!("FC: cannot open {} - No such file or directory", name.to_uppercase()));
                     me.outln(io, "");
-                    return done(me, 0);
+                    return 0;
                 }
                 me.errln(io, &format!("FC: cannot open {} - No such file or folder", name.to_uppercase()));
                 me.errln(io, "");
-                return done(me, 2);
+                return 2;
             }
         }
     }
@@ -255,19 +285,19 @@ pub fn fc<H: Host>(me: &mut Interpreter<H>, rest: &str, io: &Io) -> Flow {
         compare_bytes(name1, &data[0], name2, &data[1])
     } else {
         let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
-        compare_lines(name1, &text(&data[0]), name2, &text(&data[1]), &o)
+        compare_lines(name1, &text(&data[0]), name2, &text(&data[1]), o)
     };
     match report {
         None => {
             me.outln(io, "FC: no differences encountered");
             me.outln(io, "");
-            done(me, 0)
+            0
         }
         Some(lines) => {
             for l in lines {
                 me.outln(io, &l);
             }
-            done(me, if dos { 0 } else { 1 })
+            if o.dos { 0 } else { 1 }
         }
     }
 }

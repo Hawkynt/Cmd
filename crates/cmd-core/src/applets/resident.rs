@@ -33,15 +33,16 @@ pub struct Residents {
 pub struct AppendState {
     /// The data path, upper case, `;`-separated (`None`: *No Append*).
     pub path: Option<String>,
-    /// `/X:ON`: program lookup searches the data path too.
-    pub search_programs: bool,
+    /// `/X:ON`: APPEND answers find-first too, so program lookup, COPY's sources and FC's first
+    /// file search the data path (`Interpreter::resolve_for_finding`).
+    pub extended: bool,
     /// `/PATH:ON` (the default): names with a drive or folder are looked for too.
     pub with_paths: bool,
 }
 
 impl Default for AppendState {
     fn default() -> Self {
-        AppendState { path: None, search_programs: false, with_paths: true }
+        AppendState { path: None, extended: false, with_paths: true }
     }
 }
 
@@ -110,7 +111,7 @@ pub fn keyb<H: Host>(me: &mut Interpreter<H>, rest: &str, io: &Io) -> Flow {
 pub fn append<H: Host>(me: &mut Interpreter<H>, rest: &str, io: &Io) -> Flow {
     let loading = me.residents.append.is_none();
     let mut path = None;
-    let (mut search_programs, mut with_paths) = (None, None);
+    let (mut extended, mut with_paths) = (None, None);
     for arg in split_program_args(rest) {
         let upper = arg.to_ascii_uppercase();
         match upper.as_str() {
@@ -118,17 +119,17 @@ pub fn append<H: Host>(me: &mut Interpreter<H>, rest: &str, io: &Io) -> Flow {
                 me.errln(io, &format!("Invalid switch -  {arg}"));
                 return done(me, 1);
             }
-            "/X" | "/X:ON" => search_programs = Some(true),
-            "/X:OFF" => search_programs = Some(false),
+            "/X" | "/X:ON" => extended = Some(true),
+            "/X:OFF" => extended = Some(false),
             "/PATH:ON" => with_paths = Some(true),
             "/PATH:OFF" => with_paths = Some(false),
             _ if !arg.starts_with('/') => path = Some(upper),
             _ => {}
         }
     }
-    let switched = search_programs.is_some() || with_paths.is_some();
+    let switched = extended.is_some() || with_paths.is_some();
     let current = me.residents.append.get_or_insert_with(AppendState::default);
-    current.search_programs = search_programs.unwrap_or(current.search_programs);
+    current.extended = extended.unwrap_or(current.extended);
     current.with_paths = with_paths.unwrap_or(current.with_paths);
     match path {
         Some(p) if p == ";" => current.path = None,
