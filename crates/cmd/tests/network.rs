@@ -28,3 +28,14 @@ fn ping_waits_only_as_long_as_w_says() {
     assert!(text.contains("Pinging 192.0.2.1 with 32 bytes of data:"), "{text}");
     assert!(text.contains("Packets: Sent = 1,"), "{text}");
 }
+
+// Given an interval, NETSTAT repeats its output until the reader goes away.
+#[test]
+#[ignore = "OsIntegration: reads the host's interface counters for two seconds"]
+fn netstat_repeats_until_the_output_goes_away() {
+    let start = Instant::now();
+    let out = cmd("netstat -e 1 | head -n 12");
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(text.matches("Interface Statistics").count(), 2, "{text}");
+    assert!(start.elapsed() < Duration::from_secs(5));
+}

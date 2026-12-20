@@ -49,6 +49,8 @@ pub struct MemoryInfo {
 pub struct Interface {
     /// `eth0`, `wlan0`, `enp3s0`.
     pub name: String,
+    /// The interface index (`ROUTE PRINT`'s interface list and IPv6 `If` column); 0 when unknown.
+    pub index: u32,
     /// What the hardware calls itself; the name when unknown.
     pub description: String,
     pub mac: Option<[u8; 6]>,
@@ -70,6 +72,34 @@ pub struct NetworkInfo {
     pub domain: Option<String>,
     pub dns_servers: Vec<std::net::IpAddr>,
     pub interfaces: Vec<Interface>,
+}
+
+/// A route of the host (`NETSTAT -r`, `ROUTE PRINT`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Route {
+    pub destination: std::net::IpAddr,
+    /// Prefix length of the destination (`/24` → 24).
+    pub prefix: u8,
+    /// `None`: the destination is on the link.
+    pub gateway: Option<std::net::IpAddr>,
+    /// The adapter the route leaves through.
+    pub interface: String,
+    pub metric: u32,
+}
+
+/// The traffic counters of one adapter (`NETSTAT -e`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct InterfaceCounters {
+    pub name: String,
+    pub rx_bytes: u64,
+    pub rx_packets: u64,
+    pub rx_multicast: u64,
+    pub rx_drop: u64,
+    pub rx_errors: u64,
+    pub tx_bytes: u64,
+    pub tx_packets: u64,
+    pub tx_drop: u64,
+    pub tx_errors: u64,
 }
 
 /// What `PING` asks the host's own ping for: a target that is not answered in-process.
@@ -481,6 +511,19 @@ pub trait Host {
         _timeout_ms: u64,
     ) -> io::Result<Vec<u8>> {
         Err(io::ErrorKind::Unsupported.into())
+    }
+    /// The host's routes, IPv4 and IPv6.
+    fn routes(&self) -> Vec<Route> {
+        Vec::new()
+    }
+    /// The traffic counters of every adapter.
+    fn interface_counters(&self) -> Vec<InterfaceCounters> {
+        Vec::new()
+    }
+    /// The protocol counters of the host's IP stack, named `Protocol.Counter` as the SNMP MIBs
+    /// (RFC 4293, 4022, 4113, 4292) name them: `Ip.InReceives`, `Tcp.ActiveOpens`, `Ip6.InReceives`.
+    fn protocol_counters(&self) -> Vec<(String, i64)> {
+        Vec::new()
     }
     /// Starts the host's ping (`PING` of a target that is not loopback). `Unsupported`: the host
     /// has none.

@@ -84,6 +84,7 @@ pub fn lookup<H: Host>(name: &str, dialect: Dialect) -> Option<Applet<H>> {
             "whoami" => Some(net::whoami),
             "ipconfig" => Some(net::ipconfig),
             "netstat" => Some(net::netstat),
+            "route" => Some(net::route),
             "nslookup" => Some(net::nslookup),
             "taskkill" => Some(taskkill::taskkill),
             "forfiles" => Some(forfiles::forfiles),

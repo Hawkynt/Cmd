@@ -458,6 +458,37 @@ impl Host for OsHost {
         crate::sysinfo::connections()
     }
 
+    fn routes(&self) -> Vec<Route> {
+        crate::sysinfo::routes()
+    }
+
+    fn interface_counters(&self) -> Vec<InterfaceCounters> {
+        crate::sysinfo::interface_counters()
+    }
+
+    fn protocol_counters(&self) -> Vec<(String, i64)> {
+        crate::sysinfo::protocol_counters()
+    }
+
+    fn udp_exchange(&mut self, server: std::net::SocketAddr, request: &[u8], timeout_ms: u64) -> io::Result<Vec<u8>> {
+        let local = if server.is_ipv6() {
+            std::net::SocketAddr::from((std::net::Ipv6Addr::UNSPECIFIED, 0))
+        } else {
+            std::net::SocketAddr::from((std::net::Ipv4Addr::UNSPECIFIED, 0))
+        };
+        let socket = std::net::UdpSocket::bind(local)?;
+        socket.set_read_timeout(Some(std::time::Duration::from_millis(timeout_ms.max(1))))?;
+        socket.send_to(request, server)?;
+        let mut buffer = vec![0u8; 4096];
+        loop {
+            let (n, from) = socket.recv_from(&mut buffer)?;
+            if from.ip() == server.ip() {
+                buffer.truncate(n);
+                return Ok(buffer);
+            }
+        }
+    }
+
     #[cfg(unix)]
     fn ping_start(&mut self, request: &PingRequest) -> io::Result<PingId> {
         self.pings.start(request)
