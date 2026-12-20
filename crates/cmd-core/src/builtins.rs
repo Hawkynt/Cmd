@@ -1525,7 +1525,10 @@ impl<H: Host> Interpreter<H> {
             total_bytes += bytes;
         }
         if !found_any {
-            self.errln(io, "File not found");
+            // DIR /B of MS-DOS 6.22 says nothing when nothing matches (recorded).
+            if !opts.bare {
+                self.errln(io, "File not found");
+            }
             return self.ok();
         }
         if !opts.bare {

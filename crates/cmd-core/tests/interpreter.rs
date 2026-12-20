@@ -1697,6 +1697,8 @@ fn command_dir_and_vol_speak_ms_dos() {
     i.run_line("vol");
     i.run_line("dir nosuch\\x.txt");
     i.run_line("dir p\\nosuch.txt");
+    // DIR /B says nothing when nothing matches.
+    i.run_line("dir /b p\\nosuch.txt");
     i.run_line("dir /x");
     i.run_line("dir /oq");
     // As MS-DOS 6.22 printed them in QEMU (the messages from its text screen).
