@@ -72,6 +72,44 @@ pub struct NetworkInfo {
     pub interfaces: Vec<Interface>,
 }
 
+/// What `PING` asks the host's own ping for: a target that is not answered in-process.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PingRequest {
+    pub target: String,
+    /// Echo requests to send; `None` until interrupted (`-t`).
+    pub count: Option<u64>,
+    /// Payload bytes (`-l`).
+    pub size: u32,
+    /// How long to wait for each reply (`-w`).
+    pub timeout_ms: u64,
+    /// Time to live (`-i`); the host's default when `None`.
+    pub ttl: Option<u8>,
+    /// Do not fragment (`-f`).
+    pub dont_fragment: bool,
+    pub v4: bool,
+    pub v6: bool,
+}
+
+/// What the host's ping reports, one event per line `PING` prints.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PingEvent {
+    /// The target resolved to `address`; the first event.
+    Start { address: std::net::IpAddr },
+    /// The target name could not be resolved.
+    UnknownHost,
+    /// An echo reply: payload bytes, round trip in milliseconds, time to live.
+    Reply { from: std::net::IpAddr, bytes: u32, time_ms: f64, ttl: Option<u8> },
+    /// No reply within the timeout.
+    Timeout,
+    /// A router answered that the destination cannot be reached.
+    Unreachable { from: std::net::IpAddr },
+    /// A router answered that the time to live ran out.
+    TtlExpired { from: std::net::IpAddr },
+}
+
+/// A ping the host is running, read with [`Host::ping_next`].
+pub type PingId = u32;
+
 /// A socket (`NETSTAT`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Connection {
@@ -444,6 +482,17 @@ pub trait Host {
     ) -> io::Result<Vec<u8>> {
         Err(io::ErrorKind::Unsupported.into())
     }
+    /// Starts the host's ping (`PING` of a target that is not loopback). `Unsupported`: the host
+    /// has none.
+    fn ping_start(&mut self, _request: &PingRequest) -> io::Result<PingId> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+    /// The next event of a running ping, as it happens; `None` when it has ended.
+    fn ping_next(&mut self, _ping: PingId) -> Option<PingEvent> {
+        None
+    }
+    /// Stops a running ping early (the output went away, or Ctrl+C).
+    fn ping_stop(&mut self, _ping: PingId) {}
     /// Ends a process: asks it to (`force` false, SIGTERM) or kills it (SIGKILL).
     fn kill(&mut self, _pid: u32, _force: bool) -> io::Result<()> {
         Err(io::ErrorKind::Unsupported.into())

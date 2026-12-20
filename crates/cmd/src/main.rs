@@ -13,6 +13,8 @@ mod media;
 mod mkfs;
 mod os_host;
 mod os_version;
+#[cfg(unix)]
+mod ping;
 mod processes;
 mod shellenv;
 mod sysinfo;

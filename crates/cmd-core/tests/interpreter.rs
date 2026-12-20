@@ -30,6 +30,9 @@ struct World {
     formats: Vec<(String, Option<String>, u32)>,
     erased: u64,
     killed: Vec<(u32, bool)>,
+    /// What the host's ping reports, and the requests it was given.
+    ping_events: Vec<PingEvent>,
+    ping_requests: Vec<PingRequest>,
 }
 
 #[derive(Clone, Default)]
@@ -197,6 +200,14 @@ impl Host for FakeHost {
     }
     fn memory(&self) -> Option<MemoryInfo> {
         Some(MemoryInfo { total_kib: 16384, available_kib: 14272 })
+    }
+    fn ping_start(&mut self, request: &PingRequest) -> io::Result<PingId> {
+        self.0.borrow_mut().ping_requests.push(request.clone());
+        Ok(1)
+    }
+    fn ping_next(&mut self, _ping: PingId) -> Option<PingEvent> {
+        let mut w = self.0.borrow_mut();
+        if w.ping_events.is_empty() { None } else { Some(w.ping_events.remove(0)) }
     }
     fn kill(&mut self, pid: u32, force: bool) -> io::Result<()> {
         self.0.borrow_mut().killed.push((pid, force));
@@ -417,6 +428,46 @@ fn ping_to_the_loopback_address_waits_a_second_between_echoes() {
     cmd.run_line("ping -n 6 127.0.0.1 >nul");
     assert_eq!(host.0.borrow().slept, vec![1000; 5]);
     assert_eq!(cmd.errorlevel, 0);
+}
+
+// Given a remote target, PING hands the translated request to the host's ping and prints what it
+// reports in ping.exe's format; a TTL-expired reply counts as received, as with ping.exe.
+#[test]
+fn ping_to_a_remote_host_prints_the_host_pings_events_as_ping_exe_does() {
+    let host = given();
+    let from = |s: &str| s.parse().unwrap();
+    host.0.borrow_mut().ping_events = vec![
+        PingEvent::Start { address: from("93.184.215.14") },
+        PingEvent::Reply { from: from("93.184.215.14"), bytes: 32, time_ms: 18.6, ttl: Some(55) },
+        PingEvent::Timeout,
+        PingEvent::Reply { from: from("93.184.215.14"), bytes: 32, time_ms: 0.4, ttl: Some(55) },
+        PingEvent::TtlExpired { from: from("10.0.0.1") },
+    ];
+    let mut cmd = interpreter(&host, Options::default());
+    cmd.run_line("ping -n 4 -w 500 -i 9 example.com");
+    assert_eq!(
+        host.stdout(),
+        "\nPinging example.com [93.184.215.14] with 32 bytes of data:\n\
+         Reply from 93.184.215.14: bytes=32 time=18ms TTL=55\n\
+         Request timed out.\n\
+         Reply from 93.184.215.14: bytes=32 time<1ms TTL=55\n\
+         Reply from 10.0.0.1: TTL expired in transit.\n\
+         \nPing statistics for 93.184.215.14:\n\
+         \x20   Packets: Sent = 4, Received = 3, Lost = 1 (25% loss),\n\
+         Approximate round trip times in milli-seconds:\n\
+         \x20   Minimum = 0ms, Maximum = 18ms, Average = 9ms\n"
+    );
+    assert_eq!(cmd.errorlevel, 0);
+    let request = host.0.borrow().ping_requests[0].clone();
+    assert_eq!((request.count, request.timeout_ms, request.ttl), (Some(4), 500, Some(9)));
+
+    host.0.borrow_mut().ping_events = vec![PingEvent::UnknownHost];
+    cmd.run_line("ping nosuch.invalid");
+    assert!(
+        host.stdout()
+            .ends_with("Ping request could not find host nosuch.invalid. Please check the name and try again.\n")
+    );
+    assert_eq!(cmd.errorlevel, 1);
 }
 
 // Given console keys, CHOICE skips keys that are not choices and sets the index of the one taken.
