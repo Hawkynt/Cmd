@@ -83,7 +83,8 @@ the way they do, so it is reproduced exactly.
   `CHCP 850` select an OEM code page, `CHCP 65001` goes back to UTF-8, any other number is an
   *Invalid code page* (ERRORLEVEL 1). While 437 or 850 is selected, text written to a file or a pipe
   is encoded in it (a character the page lacks becomes `?`), so a batch file stored in that page
-  writes back the bytes it was read from; the console always gets Unicode. Recorded from cmd.exe
+  writes back the bytes it was read from; the console always gets Unicode, `>con` included
+  (the terminal it opens is the console, §5.2). Recorded from cmd.exe
   (tests/corpus/codepage-850). COMMAND keeps reporting 65001 and writes UTF-8.
 
 ### Phase 1 — percent expansion ✅

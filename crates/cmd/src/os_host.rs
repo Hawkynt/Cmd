@@ -32,6 +32,91 @@ impl HostFile for OsFile {
     }
 }
 
+/// The terminal opened for `>con`. It gets text as the console does: UTF-8 on Unix; on Windows
+/// UTF-16 through `WriteConsoleW`, as Rust's own stdout writes, so the console's code page plays
+/// no part. A UTF-8 sequence split across two writes waits in `pending` for its rest.
+struct Terminal {
+    file: File,
+    #[cfg_attr(not(windows), allow(dead_code))] // Only Windows decodes the text it writes.
+    pending: Vec<u8>,
+}
+
+impl Write for Terminal {
+    #[cfg(not(windows))]
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.file.write(buf)
+    }
+    #[cfg(windows)]
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.pending.extend_from_slice(buf);
+        let (text, rest) = match std::str::from_utf8(&self.pending) {
+            Ok(text) => (text.to_string(), Vec::new()),
+            // An incomplete sequence at the end waits; anything else invalid is replaced.
+            Err(e) if e.error_len().is_none() => {
+                let (done, rest) = self.pending.split_at(e.valid_up_to());
+                (String::from_utf8_lossy(done).into_owned(), rest.to_vec())
+            }
+            Err(_) => (String::from_utf8_lossy(&self.pending).into_owned(), Vec::new()),
+        };
+        self.pending = rest;
+        write_console(&self.file, &text)?;
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.file.flush()
+    }
+}
+
+impl HostFile for Terminal {
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+    fn is_terminal(&self) -> bool {
+        true
+    }
+}
+
+/// Writes `text` to a console handle in UTF-16.
+#[cfg(windows)]
+fn write_console(console: &File, text: &str) -> io::Result<()> {
+    use std::os::windows::io::AsRawHandle;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn WriteConsoleW(
+            console: *mut std::ffi::c_void,
+            buffer: *const u16,
+            length: u32,
+            written: *mut u32,
+            reserved: *mut std::ffi::c_void,
+        ) -> i32;
+    }
+    let wide: Vec<u16> = text.encode_utf16().collect();
+    let mut start = 0;
+    while start < wide.len() {
+        let chunk = &wide[start..wide.len().min(start + 8192)];
+        let mut written = 0u32;
+        // SAFETY: the handle is the open CONOUT$ file, the buffer holds `chunk.len()` UTF-16 units
+        // and outlives the call, `written` is a valid out-parameter and the reserved one is null.
+        let ok = unsafe {
+            WriteConsoleW(
+                console.as_raw_handle(),
+                chunk.as_ptr(),
+                chunk.len() as u32,
+                &mut written,
+                std::ptr::null_mut(),
+            )
+        };
+        if ok == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if written == 0 {
+            return Err(io::ErrorKind::WriteZero.into());
+        }
+        start += written as usize;
+    }
+    Ok(())
+}
+
 /// The reading end of a pipe.
 struct OsStream(BufReader<File>);
 
@@ -333,8 +418,8 @@ impl Host for OsHost {
 
     fn open_terminal(&mut self) -> Option<Box<dyn HostFile>> {
         let name = if cfg!(windows) { "CONOUT$" } else { "/dev/tty" };
-        let f = OpenOptions::new().write(true).open(name).ok()?;
-        Some(Box::new(OsFile(f)))
+        let file = OpenOptions::new().write(true).open(name).ok()?;
+        Some(Box::new(Terminal { file, pending: Vec::new() }))
     }
 
     fn remove_file(&mut self, path: &str) -> io::Result<()> {
@@ -944,8 +1029,12 @@ impl OsHost {
                 Sink::File(f) => {
                     let mut f = f.borrow_mut();
                     f.flush()?;
-                    let file = f.as_any().downcast_ref::<OsFile>().ok_or_else(|| io::Error::other("foreign file"))?;
-                    Stdio::from(file.0.try_clone()?)
+                    let any = f.as_any();
+                    let file = match (any.downcast_ref::<OsFile>(), any.downcast_ref::<Terminal>()) {
+                        (Some(OsFile(file)), _) | (None, Some(Terminal { file, .. })) => file,
+                        _ => return Err(io::Error::other("foreign file")),
+                    };
+                    Stdio::from(file.try_clone()?)
                 }
                 Sink::Buffer(b) => match writers.iter().find(|(rc, _)| Rc::ptr_eq(rc, b)) {
                     Some((_, w)) => Stdio::from(w.try_clone()?),
