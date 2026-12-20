@@ -56,6 +56,7 @@ pub fn lookup<H: Host>(name: &str, dialect: Dialect) -> Option<Applet<H>> {
         "mode" => Some(console::mode),
         "doskey" => Some(console::doskey),
         "replace" => Some(replace::replace),
+        "help" => Some(help),
         _ => None,
     };
     both.or(match dialect {
@@ -94,6 +95,29 @@ pub fn lookup<H: Host>(name: &str, dialect: Dialect) -> Option<Applet<H>> {
             _ => None,
         },
     })
+}
+
+/// `HELP [command]`: the list of commands, or the usage of one.
+fn help<H: Host>(me: &mut Interpreter<H>, rest: &str, io: &Io) -> Flow {
+    let args = split_program_args(rest);
+    let Some(name) = args.first() else {
+        let (dialect, ext) = (me.dialect, me.extensions);
+        let index =
+            crate::help::index(dialect, |n| crate::builtins::is_builtin(n, ext) || lookup::<H>(n, dialect).is_some());
+        for line in index.lines() {
+            me.outln(io, line);
+        }
+        return done(me, 0);
+    };
+    let known = crate::builtins::is_builtin(name, me.extensions) || lookup::<H>(name, me.dialect).is_some();
+    if known && let Some(text) = crate::help::text(name, me.dialect) {
+        for line in text.lines() {
+            me.outln(io, line);
+        }
+        return done(me, 0);
+    }
+    me.outln(io, &format!("This command is not supported by the help utility.  Try \"{name} /?\"."));
+    done(me, 1)
 }
 
 /// `LH [/L:…] [/S] program args`: runs the program; there is no upper memory to load it into.

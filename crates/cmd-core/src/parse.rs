@@ -241,6 +241,8 @@ impl Parser {
             _ => {}
         }
         match self.peek_keyword().as_str() {
+            // `IF /?`, `FOR /?`, `REM /?` ask for usage like any other command.
+            "if" | "for" | "rem" if self.keyword_asks_help() => self.parse_simple(quiet),
             "if" => self.parse_if(),
             "for" => self.parse_for(),
             "rem" => {
@@ -250,6 +252,17 @@ impl Parser {
             }
             _ => self.parse_simple(quiet),
         }
+    }
+
+    /// Whether the keyword at the cursor is followed by `/?` as its first argument.
+    fn keyword_asks_help(&self) -> bool {
+        let mut j = self.i + self.peek_keyword().chars().count();
+        while self.c.get(j).is_some_and(|&c| is_delim(c)) {
+            j += 1;
+        }
+        self.c.get(j) == Some(&'/')
+            && self.c.get(j + 1) == Some(&'?')
+            && self.c.get(j + 2).is_none_or(|&c| is_delim(c) || matches!(c, '\n' | '&' | '|' | '<' | '>' | ')'))
     }
 
     fn skip_to_line_end(&mut self) {

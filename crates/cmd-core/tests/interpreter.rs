@@ -946,3 +946,48 @@ fn pushd_of_an_unreachable_share_fails() {
     assert_eq!(i.cwd(), "C:\\work");
     assert!(host.metadata("Y:\\").is_none());
 }
+
+// ------------------------------------------------------------------ usage help (spec §6)
+
+#[test]
+fn slash_question_mark_shows_usage_instead_of_running() {
+    for line in ["dir /?", "xcopy /?", "robocopy /?", "start /?", "findstr /?", "if /?", "for /?", "rem /?", "echo /?"]
+    {
+        let host = given();
+        let mut i = interpreter(&host, Options::default());
+        assert_eq!(i.run_line(line), 0, "{line}");
+        let word = line.split(' ').next().unwrap().to_uppercase();
+        let out = host.stdout();
+        assert!(out.lines().any(|l| l.starts_with(&word)), "{line}: {out}");
+        assert!(!out.contains("Volume"), "{line} ran: {out}");
+        assert_eq!(host.stderr(), "", "{line}");
+    }
+}
+
+#[test]
+fn slash_question_mark_after_another_argument_is_plain_text_for_echo() {
+    let host = given();
+    interpreter(&host, Options::default()).run_line("echo x /?");
+    assert_eq!(host.stdout(), "x /?\n");
+}
+
+#[test]
+fn help_names_a_command() {
+    let (a, b) = (given(), given());
+    interpreter(&a, Options::default()).run_line("help dir");
+    interpreter(&b, Options::default()).run_line("dir /?");
+    assert_eq!(a.stdout(), b.stdout());
+    let host = given();
+    assert_eq!(interpreter(&host, Options::default()).run_line("help nosuch"), 1);
+    assert_eq!(host.stdout(), "This command is not supported by the help utility.  Try \"nosuch /?\".\n");
+}
+
+#[test]
+fn command_has_its_own_usage_layout() {
+    let (a, b) = (given(), given());
+    interpreter(&a, Options::default()).run_line("find /?");
+    let dos = Options { dialect: Dialect::Command, extensions: false, ..Options::default() };
+    interpreter(&b, dos).run_line("FIND /?");
+    assert_ne!(a.stdout(), b.stdout());
+    assert!(b.stdout().starts_with("Finds lines"));
+}

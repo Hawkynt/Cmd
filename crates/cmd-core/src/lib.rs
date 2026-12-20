@@ -12,6 +12,7 @@ pub mod digest;
 pub mod dns;
 pub mod env;
 pub mod expand;
+pub mod help;
 pub mod host;
 pub mod interp;
 pub mod parse;

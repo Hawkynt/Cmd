@@ -34,6 +34,12 @@ const BUILTINS: &[&str] = &[
 const EXTENSION_ONLY: &[&str] =
     &["ASSOC", "DPATH", "FTYPE", "MKLINK", "COLOR", "ENDLOCAL", "POPD", "PUSHD", "SETLOCAL", "START", "TITLE", "CHDIR"];
 
+/// The names of every internal command.
+#[cfg(test)]
+pub(crate) fn names() -> &'static [&'static str] {
+    BUILTINS
+}
+
 /// True when `name` is an internal command.
 pub fn is_builtin(name: &str, extensions: bool) -> bool {
     let upper = name.to_uppercase();
@@ -104,6 +110,9 @@ impl<H: Host> Interpreter<H> {
         if !is_builtin(name, self.extensions) {
             return None;
         }
+        if crate::help::asks_for_help(rest) {
+            return Some(self.show_help(name, io));
+        }
         let flow = self.dispatch(name, rest, io)?;
         // In a `.cmd` file these clear ERRORLEVEL when they succeed; a `.bat` keeps it (spec §5.3).
         let clears = RESETS_ON_SUCCESS.contains(&name) || (CLEARS_IN_CMD.contains(&name) && self.in_cmd_file());
@@ -111,6 +120,19 @@ impl<H: Host> Interpreter<H> {
             self.errorlevel = 0;
         }
         Some(flow)
+    }
+
+    /// `command /?`: the command's usage instead of running it.
+    pub(crate) fn show_help(&mut self, name: &str, io: &Io) -> Flow {
+        match crate::help::text(name, self.dialect) {
+            Some(text) => {
+                for line in text.lines() {
+                    self.outln(io, line);
+                }
+                self.ok()
+            }
+            None => self.fail(io, &format!("This command is not supported by the help utility.  Try \"{name} /?\".")),
+        }
     }
 
     /// Whether the running batch file is a `.cmd` file.

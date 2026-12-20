@@ -1205,6 +1205,10 @@ impl<H: Host> Interpreter<H> {
         if let Some(applet) = applet {
             // Under COMMAND the DOS tool wins over a Windows one of the same name (CHOICE /T:c,nn).
             if self.dialect == Dialect::Command || !found.as_deref().is_some_and(windows_ext) {
+                let name = winpath::file_name(&bare).to_string();
+                if crate::help::asks_for_help(rest) && !name.to_ascii_uppercase().starts_with("SMARTDRV") {
+                    return self.show_help(&name, io);
+                }
                 return applet(self, rest, io);
             }
         }

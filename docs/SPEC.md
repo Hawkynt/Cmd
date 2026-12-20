@@ -270,6 +270,17 @@ interpreter (`COMSPEC`). A tool named by a path that does not exist (`C:\DOS\SMA
 
 ## 6. Commands
 
+**Usage help.** Every internal command and every applet answers `/?` as its first argument with
+its usage instead of running (ERRORLEVEL 0); `/?` after another argument is an ordinary argument
+(`echo x /?` prints `x /?`). `IF /?`, `FOR /?` and `REM /?` count too. `HELP` lists the commands of
+the dialect with a one-line summary each, `HELP x` equals `x /?`, and a name without help reports
+*This command is not supported by the help utility.  Try "x /?".* (ERRORLEVEL 1). The texts are
+this implementation's own, written in cmd.exe's layout — a one-sentence summary, the syntax, then
+one entry per parameter or switch — and describe what this implementation does; COMMAND prints
+the same entries in a narrower column. They are not Microsoft's: no script matches on help
+output, and copying several hundred lines of Microsoft's prose is not ours to do. `SMARTDRV /?`
+keeps MS-DOS's own behaviour (§7).
+
 | Command | Status | Notes |
 | --- | :---: | --- |
 | `ECHO` | ✅ | `echo.` `echo:` `echo(` `echo/` print the rest; a bare `ECHO` prints the state. |
