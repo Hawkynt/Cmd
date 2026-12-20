@@ -35,6 +35,8 @@ struct World {
     /// Ctrl+C arrives on this call of `take_interrupt` (counted from 1).
     interrupt_on_call: Option<usize>,
     interrupt_calls: usize,
+    /// The console is a terminal (TIMEOUT refuses anything else).
+    interactive: bool,
 }
 
 #[derive(Clone, Default)]
@@ -93,6 +95,9 @@ impl Host for FakeHost {
     fn console_write(&mut self, err: bool, data: &[u8]) {
         let mut w = self.0.borrow_mut();
         if err { w.stderr.extend_from_slice(data) } else { w.stdout.extend_from_slice(data) }
+    }
+    fn is_interactive(&self) -> bool {
+        self.0.borrow().interactive
     }
     fn take_interrupt(&mut self) -> bool {
         let mut w = self.0.borrow_mut();
@@ -695,4 +700,59 @@ fn command_asks_the_ms_dos_question_on_a_new_line() {
     let options = Options { dialect: Dialect::Command, extensions: false, ..Options::default() };
     interpreter(&host, options).run_batch("C:\\tools\\loop.bat", "loop", "");
     assert_eq!(host.stdout(), "tick\n\nTerminate batch job (Y/N)?Y\n");
+}
+
+// ------------------------------------------------------------------ TIMEOUT (spec §6)
+
+/// A terminal whose key reads answer `keys` in order (`TimedOut` is a second without a key).
+fn terminal(keys: Vec<Key>) -> FakeHost {
+    let host = given();
+    let mut w = host.0.borrow_mut();
+    w.interactive = true;
+    w.keys = keys;
+    drop(w);
+    host
+}
+
+#[test]
+fn timeout_ends_on_a_key() {
+    let host = terminal(vec![Key::TimedOut, Key::Pressed('x'), Key::TimedOut]);
+    let mut i = interpreter(&host, Options::default());
+    let code = i.run_line("timeout /t 10");
+    assert_eq!(code, 0);
+    assert_eq!(host.0.borrow().keys.len(), 1, "two ticks, then the key ended it");
+    let b = "\u{8}".repeat(" seconds, press a key to continue ...".len() + 2);
+    assert_eq!(
+        host.stdout(),
+        format!("\nWaiting for 10 seconds, press a key to continue ...{b} 9 seconds, press a key to continue ...\n")
+    );
+}
+
+#[test]
+fn timeout_nobreak_ignores_keys() {
+    let host = terminal(vec![Key::Pressed('x')]);
+    let mut i = interpreter(&host, Options::default());
+    i.run_line("timeout /t 3 /nobreak >nul");
+    assert_eq!(host.0.borrow().slept, vec![1000, 1000, 1000]);
+    assert_eq!(host.0.borrow().keys.len(), 1);
+}
+
+#[test]
+fn timeout_minus_one_waits_for_a_key() {
+    let host = terminal(vec![Key::TimedOut, Key::TimedOut, Key::TimedOut, Key::TimedOut, Key::Pressed(' ')]);
+    let mut i = interpreter(&host, Options::default());
+    assert_eq!(i.run_line("timeout -1"), 0);
+    assert!(host.0.borrow().keys.is_empty());
+    assert_eq!(host.stdout(), "\nPress any key to continue ...\n");
+}
+
+#[test]
+fn timeout_refuses_redirected_input() {
+    for (line, interactive) in [("timeout 1 < nul", true), ("timeout 1", false)] {
+        let host = terminal(Vec::new());
+        host.0.borrow_mut().interactive = interactive;
+        let mut i = interpreter(&host, Options::default());
+        assert_eq!(i.run_line(line), 1, "{line}");
+        assert_eq!(host.stderr(), "ERROR: Input redirection is not supported, exiting the process immediately.\n");
+    }
 }

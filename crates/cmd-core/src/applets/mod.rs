@@ -520,10 +520,13 @@ fn where_<H: Host>(me: &mut Interpreter<H>, rest: &str, io: &Io) -> Flow {
     done(me, if found { 0 } else { 1 })
 }
 
-/// `TIMEOUT /T seconds [/NOBREAK]`
+/// `TIMEOUT [/T] seconds [/NOBREAK]` (spec §6): counts down once per second, rewriting the number in
+/// place; a key ends the wait unless `/NOBREAK`; `-1` waits for a key. Standard input must be the
+/// console.
 fn timeout<H: Host>(me: &mut Interpreter<H>, rest: &str, io: &Io) -> Flow {
     let args = split_program_args(rest);
     let mut seconds: Option<i64> = None;
+    let mut nobreak = false;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         let upper = a.to_uppercase();
@@ -531,6 +534,8 @@ fn timeout<H: Host>(me: &mut Interpreter<H>, rest: &str, io: &Io) -> Flow {
             seconds = it.next().and_then(|s| s.parse().ok());
         } else if let Some(v) = upper.strip_prefix("/T:") {
             seconds = v.parse().ok();
+        } else if upper == "/NOBREAK" {
+            nobreak = true;
         } else if !upper.starts_with('/') {
             seconds = a.parse().ok();
         }
@@ -540,12 +545,36 @@ fn timeout<H: Host>(me: &mut Interpreter<H>, rest: &str, io: &Io) -> Flow {
         me.errln(io, "Type \"TIMEOUT /?\" for usage.");
         return done(me, 1);
     };
-    me.outln(io, "");
-    me.out(io, &format!("Waiting for {seconds} seconds, press a key to continue ..."));
-    if seconds > 0 {
-        me.host.sleep(seconds as u64 * 1000);
+    if !matches!(io.stdin, crate::host::Source::Console) || !me.host.is_interactive() {
+        me.errln(io, "ERROR: Input redirection is not supported, exiting the process immediately.");
+        return done(me, 1);
     }
-    me.outln(io, "0");
+    me.outln(io, "");
+    if seconds < 0 {
+        me.out(io, "Press any key to continue ...");
+        while matches!(me.host.console_read_key(None), crate::host::Key::TimedOut) {}
+        me.outln(io, "");
+        return done(me, 0);
+    }
+    let quit = if nobreak { "press CTRL+C to quit ..." } else { "press a key to continue ..." };
+    let width = seconds.to_string().len();
+    me.out(io, &format!("Waiting for {seconds} seconds, {quit}"));
+    // The number sits before ", press": rewrite it in place, right-aligned in its first width.
+    let tail = format!(" seconds, {quit}").chars().count();
+    for left in (0..seconds).rev() {
+        if nobreak {
+            me.host.sleep(1000);
+        } else {
+            match me.host.console_read_key(Some(1000)) {
+                crate::host::Key::Pressed(_) => break,
+                crate::host::Key::TimedOut => {}
+                crate::host::Key::End => me.host.sleep(1000),
+            }
+        }
+        let back = "\u{8}".repeat(tail + width);
+        me.out(io, &format!("{back}{left:>width$} seconds, {quit}"));
+    }
+    me.outln(io, "");
     done(me, 0)
 }
 
