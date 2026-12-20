@@ -430,7 +430,10 @@ impl<H: Host> Interpreter<H> {
     /// everything else UTF-8 (spec §3, phase 0).
     fn text_bytes<'a>(&self, sink: &Sink, text: &'a str) -> std::borrow::Cow<'a, [u8]> {
         match (sink, self.code_page) {
-            (Sink::File(_), Some(page)) if !text.is_ascii() => crate::codepage::encode(text, page).into(),
+            // The terminal is the console: it gets Unicode whatever the code page (spec §3).
+            (Sink::File(f), Some(page)) if !text.is_ascii() && !f.borrow().is_terminal() => {
+                crate::codepage::encode(text, page).into()
+            }
             _ => text.as_bytes().into(),
         }
     }

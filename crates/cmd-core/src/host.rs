@@ -284,6 +284,11 @@ pub struct LocalTime {
 /// the same file to a child process.
 pub trait HostFile: Write {
     fn as_any(&self) -> &dyn Any;
+    /// The file is the terminal (`>con`): it gets text as the console does, in Unicode whatever
+    /// code page `CHCP` selected (spec §3).
+    fn is_terminal(&self) -> bool {
+        false
+    }
 }
 
 /// A shared writable file.

@@ -95,6 +95,9 @@ impl HostFile for MemFile {
     fn as_any(&self) -> &dyn Any {
         self
     }
+    fn is_terminal(&self) -> bool {
+        self.key == "TERMINAL"
+    }
 }
 
 fn parent_key(key: &str) -> String {
@@ -1758,4 +1761,19 @@ fn con_without_a_terminal_is_stdout() {
     let mut i = interpreter(&host, Options::default());
     i.run_line("echo x>con");
     assert_eq!(host.stdout(), "x\n");
+}
+
+#[test]
+fn con_gets_unicode_whatever_code_page_chcp_selected() {
+    let host = given();
+    host.0.borrow_mut().terminal = true;
+    host.file("C:\\work\\out.txt", "");
+    let mut i = interpreter(&host, Options::default());
+    i.run_line("chcp 850 >nul");
+    i.run_line("echo Größe>con");
+    i.run_line("echo Größe>out.txt");
+    let w = host.0.borrow();
+    assert_eq!(w.files["TERMINAL"].1.as_deref(), Some("Größe\n".as_bytes()));
+    // A file still gets the code page: ö and ß are 0x94 and 0xE1 in 850.
+    assert_eq!(w.files["C:\\WORK\\OUT.TXT"].1.as_deref(), Some(&b"Gr\x94\xe1e\n"[..]));
 }
