@@ -1,0 +1,10 @@
+[redirected]
+
+a
+b
+[piped]
+
+a
+b
+[argument]
+errorlevel 1
