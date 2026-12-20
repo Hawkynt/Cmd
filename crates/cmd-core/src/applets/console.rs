@@ -262,7 +262,8 @@ fn mode_cmd<H: Host>(me: &mut Interpreter<H>, io: &Io, args: &[String]) -> Flow 
             me.outln(io, &format!("    Columns:        {columns}"));
             me.outln(io, "    Keyboard rate:  31");
             me.outln(io, "    Keyboard delay: 1");
-            me.outln(io, "    Code page:      437");
+            let code_page = me.active_code_page();
+            me.outln(io, &format!("    Code page:      {code_page}"));
             me.outln(io, "");
             done(me, 0)
         }

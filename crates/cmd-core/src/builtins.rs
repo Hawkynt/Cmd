@@ -309,7 +309,7 @@ impl<H: Host> Interpreter<H> {
                         _ => return Some(self.fail(io, "Invalid code page")),
                     }
                 }
-                let number = self.code_page.map_or(65001, |p| p.number());
+                let number = self.active_code_page();
                 self.outln(io, &format!("Active code page: {number}"));
                 self.ok()
             }

@@ -1662,6 +1662,11 @@ impl<H: Host> Interpreter<H> {
         }
     }
 
+    /// The code page CHCP and MODE report: the one CHCP selected, else 65001 (UTF-8, spec §3).
+    pub(crate) fn active_code_page(&self) -> u32 {
+        self.code_page.map_or(65001, |p| p.number())
+    }
+
     /// A file's date as DIR and FORFILES' `@fdate` show it when `CMD_DATE_FORMAT` is set: that
     /// pattern without the weekday. `None` for the US default, which each command spells itself.
     pub(crate) fn short_date(&self, t: &crate::host::LocalTime) -> Option<String> {

@@ -11,6 +11,7 @@ use super::done;
 use crate::argv::split_program_args;
 use crate::host::Host;
 use crate::interp::{Flow, Interpreter, Io};
+use crate::winpath;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
@@ -199,19 +200,32 @@ pub fn fc<H: Host>(me: &mut Interpreter<H>, rest: &str, io: &Io) -> Flow {
         me.errln(io, "FC: Insufficient number of file specifications");
         return done(me, 2);
     };
+    // fc.exe names the first file with its folder as typed and its name as it is spelled on disk,
+    // the second in upper case (recorded; Wine keeps both as typed). The header comes before a
+    // file that cannot be opened is reported.
+    let full1 = me.abs(name1);
+    let on_disk = me.host.canonicalize(&full1).map(|p| winpath::file_name(&p).to_string());
+    let typed_name = winpath::file_name(name1);
+    let name1 = match on_disk {
+        Some(disk) if disk.eq_ignore_ascii_case(typed_name) => {
+            format!("{}{disk}", &name1[..name1.len() - typed_name.len()])
+        }
+        _ => name1.clone(),
+    };
+    let name1 = &name1;
+    let name2 = &name2.to_uppercase();
+    me.outln(io, &format!("Comparing files {name1} and {name2}"));
     let mut data = Vec::new();
     for name in [name1, name2] {
         match me.host.read_file(&me.abs(name)) {
             Ok(bytes) => data.push(bytes),
             Err(_) => {
                 me.errln(io, &format!("FC: cannot open {} - No such file or folder", name.to_uppercase()));
+                me.errln(io, "");
                 return done(me, 2);
             }
         }
     }
-    // fc.exe prints the second name in upper case, as typed otherwise (Wine keeps its case).
-    let name2 = &name2.to_uppercase();
-    me.outln(io, &format!("Comparing files {name1} and {name2}"));
     let report = if binary {
         compare_bytes(name1, &data[0], name2, &data[1])
     } else {
