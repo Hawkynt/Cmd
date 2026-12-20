@@ -462,6 +462,16 @@ impl Host for OsHost {
         crate::sysinfo::routes()
     }
 
+    #[cfg(unix)]
+    fn network_action(&mut self, action: &NetworkAction) -> io::Result<()> {
+        crate::netaction::perform(action)
+    }
+
+    #[cfg(unix)]
+    fn dns_cache(&self) -> Option<Vec<CachedRecord>> {
+        crate::netaction::dns_cache()
+    }
+
     fn interface_counters(&self) -> Vec<InterfaceCounters> {
         crate::sysinfo::interface_counters()
     }

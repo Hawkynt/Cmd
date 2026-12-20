@@ -74,6 +74,29 @@ pub struct NetworkInfo {
     pub interfaces: Vec<Interface>,
 }
 
+/// What `IPCONFIG` asks the host to do to its network.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NetworkAction {
+    /// `/FLUSHDNS`: empty the resolver cache.
+    FlushDns,
+    /// `/RELEASE [adapter]`: give up the leases of the adapters matching the name (all without).
+    Release(Option<String>),
+    /// `/RENEW [adapter]`: ask for the leases again.
+    Renew(Option<String>),
+}
+
+/// One entry of the resolver cache (`IPCONFIG /DISPLAYDNS`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CachedRecord {
+    pub name: String,
+    /// The record type, `A`, `AAAA`, `CNAME`, ….
+    pub kind: String,
+    /// The record's data as the resolver prints it.
+    pub data: String,
+    /// Seconds the record stays cached; `None` when the resolver does not say.
+    pub ttl: Option<u32>,
+}
+
 /// A route of the host (`NETSTAT -r`, `ROUTE PRINT`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Route {
@@ -511,6 +534,16 @@ pub trait Host {
         _timeout_ms: u64,
     ) -> io::Result<Vec<u8>> {
         Err(io::ErrorKind::Unsupported.into())
+    }
+    /// Flushes the resolver cache or releases/renews leases (`IPCONFIG /FLUSHDNS /RELEASE /RENEW`).
+    /// `PermissionDenied`: the caller lacks the privilege; `NotFound`: no adapter matches;
+    /// `Unsupported`: the host has no tool for it.
+    fn network_action(&mut self, _action: &NetworkAction) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+    /// The resolver cache (`IPCONFIG /DISPLAYDNS`); `None` when the host cannot show it.
+    fn dns_cache(&self) -> Option<Vec<CachedRecord>> {
+        None
     }
     /// The host's routes, IPv4 and IPv6.
     fn routes(&self) -> Vec<Route> {

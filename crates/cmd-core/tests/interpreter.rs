@@ -33,6 +33,9 @@ struct World {
     /// What the host's ping reports, and the requests it was given.
     ping_events: Vec<PingEvent>,
     ping_requests: Vec<PingRequest>,
+    actions: Vec<NetworkAction>,
+    action_result: Option<io::ErrorKind>,
+    dns_cache: Option<Vec<CachedRecord>>,
 }
 
 #[derive(Clone, Default)]
@@ -200,6 +203,17 @@ impl Host for FakeHost {
     }
     fn memory(&self) -> Option<MemoryInfo> {
         Some(MemoryInfo { total_kib: 16384, available_kib: 14272 })
+    }
+    fn network_action(&mut self, action: &NetworkAction) -> io::Result<()> {
+        let mut w = self.0.borrow_mut();
+        w.actions.push(action.clone());
+        match w.action_result {
+            Some(kind) => Err(kind.into()),
+            None => Ok(()),
+        }
+    }
+    fn dns_cache(&self) -> Option<Vec<CachedRecord>> {
+        self.0.borrow().dns_cache.clone()
     }
     fn ping_start(&mut self, request: &PingRequest) -> io::Result<PingId> {
         self.0.borrow_mut().ping_requests.push(request.clone());
@@ -468,6 +482,68 @@ fn ping_to_a_remote_host_prints_the_host_pings_events_as_ping_exe_does() {
             .ends_with("Ping request could not find host nosuch.invalid. Please check the name and try again.\n")
     );
     assert_eq!(cmd.errorlevel, 1);
+}
+
+// Given /FLUSHDNS, /RELEASE and /RENEW, IPCONFIG asks the host and reports as ipconfig.exe does:
+// success, a lack of privilege, no adapter that matches.
+#[test]
+fn ipconfig_flushes_releases_and_renews_through_the_host() {
+    let host = given();
+    let mut cmd = interpreter(&host, Options::default());
+    cmd.run_line("ipconfig /flushdns");
+    assert_eq!(host.stdout(), "\nWindows IP Configuration\n\nSuccessfully flushed the DNS Resolver Cache.\n");
+    assert_eq!(cmd.errorlevel, 0);
+
+    host.0.borrow_mut().action_result = Some(io::ErrorKind::PermissionDenied);
+    cmd.run_line("ipconfig /release eth0");
+    assert_eq!(host.stderr(), "The requested operation requires elevation.\n");
+    assert_eq!(cmd.errorlevel, 1);
+
+    host.0.borrow_mut().stderr.clear();
+    host.0.borrow_mut().action_result = Some(io::ErrorKind::NotFound);
+    cmd.run_line("ipconfig /renew tun*");
+    assert_eq!(host.stderr(), "The operation failed as no adapter is in the state permissible for this operation.\n");
+    assert_eq!(
+        host.0.borrow().actions,
+        vec![
+            NetworkAction::FlushDns,
+            NetworkAction::Release(Some("eth0".into())),
+            NetworkAction::Renew(Some("tun*".into()))
+        ]
+    );
+}
+
+// Given /DISPLAYDNS, IPCONFIG lists the resolver cache, or says it cannot.
+#[test]
+fn ipconfig_displays_the_resolver_cache() {
+    let host = given();
+    let mut cmd = interpreter(&host, Options::default());
+    cmd.run_line("ipconfig /displaydns");
+    assert_eq!(host.stdout(), "\nWindows IP Configuration\n\n");
+    assert_eq!(host.stderr(), "Could not display the DNS Resolver Cache.\n");
+    assert_eq!(cmd.errorlevel, 1);
+
+    host.0.borrow_mut().stdout.clear();
+    host.0.borrow_mut().dns_cache = Some(vec![CachedRecord {
+        name: "example.com".into(),
+        kind: "A".into(),
+        data: "93.184.215.14".into(),
+        ttl: Some(300),
+    }]);
+    cmd.run_line("ipconfig /displaydns");
+    assert_eq!(
+        host.stdout(),
+        "\nWindows IP Configuration\n\n\
+         \x20   example.com\n\
+         \x20   ----------------------------------------\n\
+         \x20   Record Name . . . . . : example.com\n\
+         \x20   Record Type . . . . . : 1\n\
+         \x20   Time To Live  . . . . : 300\n\
+         \x20   Data Length . . . . . : 4\n\
+         \x20   Section . . . . . . . : Answer\n\
+         \x20   A (Host) Record . . . : 93.184.215.14\n\n\n"
+    );
+    assert_eq!(cmd.errorlevel, 0);
 }
 
 // Given console keys, CHOICE skips keys that are not choices and sets the index of the one taken.

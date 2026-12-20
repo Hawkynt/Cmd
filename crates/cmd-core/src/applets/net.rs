@@ -1,11 +1,12 @@
 //! `HOSTNAME`, `WHOAMI`, `IPCONFIG`, `NETSTAT` and `NSLOOKUP` (cmd), in cmd.exe's layout.
 
+use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
 use super::done;
 use crate::argv::split_program_args;
 use crate::dns;
-use crate::host::{Connection, Host, Interface, InterfaceCounters, NetworkInfo, Route};
+use crate::host::{CachedRecord, Connection, Host, Interface, InterfaceCounters, NetworkAction, NetworkInfo, Route};
 use crate::interp::{Flow, Interpreter, Io};
 
 pub fn hostname<H: Host>(me: &mut Interpreter<H>, _rest: &str, io: &Io) -> Flow {
@@ -115,24 +116,128 @@ pub fn ipconfig_report(net: &NetworkInfo, all: bool) -> Vec<String> {
     out
 }
 
+/// `IPCONFIG /DISPLAYDNS`'s lines for the resolver cache, record by record.
+pub fn displaydns_report(records: &[CachedRecord]) -> Vec<String> {
+    let mut out = vec![String::new(), "Windows IP Configuration".into(), String::new()];
+    let label = |name: &str, value: &str| {
+        let mut line = format!("    {name} ");
+        while line.len() < 26 {
+            line.push(if line.len() % 2 == 0 { '.' } else { ' ' });
+        }
+        format!("{line}: {value}")
+    };
+    let mut last: Option<&str> = None;
+    for r in records {
+        if last != Some(r.name.as_str()) {
+            out.push(format!("    {}", r.name));
+            out.push(format!("    {}", "-".repeat(40)));
+            last = Some(r.name.as_str());
+        }
+        let (number, title) = match r.kind.to_ascii_uppercase().as_str() {
+            "A" => (1, "A (Host) Record"),
+            "NS" => (2, "NS Record"),
+            "CNAME" => (5, "CNAME Record"),
+            "SOA" => (6, "SOA Record"),
+            "PTR" => (12, "PTR Record"),
+            "MX" => (15, "MX Record"),
+            "TXT" => (16, "TXT Record"),
+            "AAAA" => (28, "AAAA Record"),
+            "SRV" => (33, "SRV Record"),
+            _ => (0, "Record"),
+        };
+        out.push(label("Record Name", &r.name));
+        out.push(label("Record Type", &number.to_string()));
+        out.push(label("Time To Live", &r.ttl.map(|t| t.to_string()).unwrap_or_else(|| "0".into())));
+        let length = match number {
+            1 => 4,
+            28 => 16,
+            _ => 8,
+        };
+        out.push(label("Data Length", &length.to_string()));
+        out.push(label("Section", "Answer"));
+        out.push(label(title, &r.data));
+        out.push(String::new());
+        out.push(String::new());
+    }
+    out
+}
+
 pub fn ipconfig<H: Host>(me: &mut Interpreter<H>, rest: &str, io: &Io) -> Flow {
     let args = split_program_args(rest);
-    let all = args.iter().any(|a| a.eq_ignore_ascii_case("/all"));
-    if args
-        .iter()
-        .any(|a| ["/release", "/renew", "/flushdns", "/release6", "/renew6"].iter().any(|s| a.eq_ignore_ascii_case(s)))
-    {
+    let option = args.first().map(|a| a.to_ascii_lowercase());
+    let adapter = args.get(1).cloned();
+    let action = match option.as_deref() {
+        Some("/flushdns") => Some(NetworkAction::FlushDns),
+        Some("/release" | "/release6") => Some(NetworkAction::Release(adapter)),
+        Some("/renew" | "/renew6") => Some(NetworkAction::Renew(adapter)),
+        _ => None,
+    };
+    let header = |me: &mut Interpreter<H>| {
         me.outln(io, "");
         me.outln(io, "Windows IP Configuration");
         me.outln(io, "");
-        me.errln(io, "The requested operation requires elevation.");
-        return done(me, 1);
+    };
+    if let Some(action) = action {
+        header(me);
+        let result = me.host.network_action(&action);
+        let flush = action == NetworkAction::FlushDns;
+        return match result {
+            Ok(()) if flush => {
+                me.outln(io, "Successfully flushed the DNS Resolver Cache.");
+                done(me, 0)
+            }
+            Ok(()) => {
+                let net = me.host.network().unwrap_or_default();
+                for line in ipconfig_report(&net, false).into_iter().skip(3) {
+                    me.outln(io, &line);
+                }
+                done(me, 0)
+            }
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+                me.errln(io, "The requested operation requires elevation.");
+                done(me, 1)
+            }
+            Err(e) if flush => {
+                me.errln(io, &format!("Could not flush the DNS Resolver Cache: {}", reason(&e)));
+                done(me, 1)
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                me.errln(io, "The operation failed as no adapter is in the state permissible for this operation.");
+                done(me, 1)
+            }
+            Err(e) => {
+                let verb = if matches!(action, NetworkAction::Renew(_)) { "renewing" } else { "releasing" };
+                me.errln(io, &format!("An error occurred while {verb} interface: {}", reason(&e)));
+                done(me, 1)
+            }
+        };
     }
+    if option.as_deref() == Some("/displaydns") {
+        let Some(records) = me.host.dns_cache() else {
+            header(me);
+            me.errln(io, "Could not display the DNS Resolver Cache.");
+            return done(me, 1);
+        };
+        for line in displaydns_report(&records) {
+            me.outln(io, &line);
+        }
+        return done(me, 0);
+    }
+    let all = args.iter().any(|a| a.eq_ignore_ascii_case("/all"));
     let net = me.host.network().unwrap_or_default();
     for line in ipconfig_report(&net, all) {
         me.outln(io, &line);
     }
     done(me, 0)
+}
+
+/// A host error as the Windows message for it reads.
+fn reason(e: &io::Error) -> String {
+    match e.kind() {
+        io::ErrorKind::Unsupported => "The request is not supported.".into(),
+        io::ErrorKind::NotFound => "The system cannot find the file specified.".into(),
+        _ => format!("{e}."),
+    }
 }
 
 fn endpoint(addr: &SocketAddr) -> String {
