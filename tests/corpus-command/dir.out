@@ -1,0 +1,51 @@
+[b]
+A.TXT
+B.TXT
+D
+E
+F.TXT
+[l]
+a.txt
+b.txt
+d
+e
+f.txt
+[o-n]
+F.TXT
+E
+D
+B.TXT
+A.TXT
+[ogn]
+E
+A.TXT
+B.TXT
+D
+F.TXT
+[ah]
+H.TXT
+[a]
+A.TXT
+B.TXT
+D
+E
+F.TXT
+H.TXT
+[w]
+[.]           	[..]          	A.TXT       	B.TXT       	D           
+[E]           	F.TXT       
+[counts]
+        7 file(s)              0 bytes
+        8 file(s)              0 bytes
+        1 file(s)              0 bytes
+[s]
+        7 file(s)              0 bytes
+        3 file(s)              0 bytes
+       10 file(s)              0 bytes
+Total files listed:
+[dircmd]
+F.TXT
+E
+D
+B.TXT
+A.TXT

@@ -46,7 +46,7 @@ pub fn parse_line(text: &str) -> Result<Line, ParseError> {
 }
 
 /// Parses one line the way COMMAND.COM does (`dos`): only `|`, `<` and `>` are operators — `&`,
-/// `&&`, `||`, parentheses and carets are plain text — IF knows only `==`, EXIST and ERRORLEVEL and
+/// `&&`, `||`, parentheses, carets and a handle number before `<` or `>` are plain text — IF knows only `==`, EXIST and ERRORLEVEL and
 /// has no ELSE, and FOR takes no switches and no nested FOR (recorded from MS-DOS 6.22).
 pub fn parse_line_as(text: &str, dos: bool) -> Result<Line, ParseError> {
     let mut p = Parser { c: text.chars().collect(), i: 0, depth: 0, dos };
@@ -124,7 +124,7 @@ impl Parser {
         }
         let redir = match self.c.get(j) {
             Some('<' | '>') => true,
-            Some(d) if d.is_ascii_digit() => matches!(self.c.get(j + 1), Some('<' | '>')),
+            Some(d) if !self.dos && d.is_ascii_digit() => matches!(self.c.get(j + 1), Some('<' | '>')),
             _ => false,
         };
         if redir {
@@ -379,7 +379,8 @@ impl Parser {
                     token_start = true;
                     continue;
                 }
-                d if d.is_ascii_digit() && token_start && matches!(self.peek_at(1), Some('<' | '>')) => {
+                // COMMAND.COM has no numbered handles: `echo 1>con` echoes 1 (recorded).
+                d if !self.dos && d.is_ascii_digit() && token_start && matches!(self.peek_at(1), Some('<' | '>')) => {
                     self.consume(1);
                     redirs.push(self.parse_redir(Some(d as u8 - b'0'))?);
                     self.skip_ws_before_redir();
@@ -753,6 +754,14 @@ mod tests {
             Box::new(simple("d")),
         );
         assert_eq!(n, expected);
+    }
+
+    #[test]
+    fn command_com_has_no_numbered_handles() {
+        // MS-DOS 6.22 echoes the digit (recorded through the QEMU oracle).
+        let Node::Simple(s) = parse_line_as("echo 1>con", true).unwrap().node else { panic!() };
+        assert_eq!(s.text, "echo 1");
+        assert_eq!(s.redirs, vec![Redir { fd: 1, kind: RedirKind::Out { target: "con".into(), append: false } }]);
     }
 
     #[test]

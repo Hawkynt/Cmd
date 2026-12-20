@@ -1,0 +1,36 @@
+APPEND=DATA
+[type]
+found
+found
+[find]
+
+---------- A.TXT
+found
+[sort]
+found
+[more]
+
+found
+[copy]
+        0 file(s) copied
+[fc]
+File(s) not found : A.TXT
+Comparing files DATA\A.TXT and A.TXT
+FC: no differences encountered
+
+File(s) not found : SUB\A.TXT
+Comparing files DATA\A.TXT and DATA\A.TXT
+FC: no differences encountered
+
+[dir]
+[del]
+A.TXT
+[x on]
+        1 file(s) copied
+found
+Comparing files A.TXT and DATA\A.TXT
+FC: no differences encountered
+
+[path off]
+found
+[none]

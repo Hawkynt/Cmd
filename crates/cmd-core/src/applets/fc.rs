@@ -31,6 +31,9 @@ struct Options {
     ignore_case: bool,
     numbers: bool,
     blanks: bool,
+    /// MS-DOS 6.22's FC.EXE: no context before lines only one file has at its end, and one more
+    /// empty line after the report (recorded).
+    dos: bool,
 }
 
 fn normalized(line: &str, o: &Options) -> String {
@@ -116,8 +119,13 @@ fn compare_lines(name1: &str, text1: &str, name2: &str, text2: &str, o: &Options
     let mut out = Vec::new();
     let s = &d.sections;
     for (k, section) in s.iter().enumerate() {
-        let before = s[..k].iter().rev().find(|x| x.kind == Kind::Copy).map(|x| x.start + x.len - 1);
+        let mut before = s[..k].iter().rev().find(|x| x.kind == Kind::Copy).map(|x| x.start + x.len - 1);
         let after = s[k + 1..].iter().find(|x| x.kind == Kind::Copy).map(|x| x.start);
+        let paired = matches!((section.kind, s.get(k + 1)), (Kind::Delete, Some(Section { kind: Kind::Insert, .. })))
+            || (section.kind == Kind::Insert && k > 0 && s[k - 1].kind == Kind::Delete);
+        if o.dos && after.is_none() && !paired {
+            before = None;
+        }
         let ctx = |out: &mut Vec<String>, at: Option<usize>| out.extend(at.and_then(context));
         match section.kind {
             Kind::Copy => {}
@@ -153,6 +161,9 @@ fn compare_lines(name1: &str, text1: &str, name2: &str, text2: &str, o: &Options
             }
         }
     }
+    if o.dos {
+        out.push(String::new());
+    }
     Some(out)
 }
 
@@ -178,7 +189,8 @@ fn compare_bytes(name1: &str, a: &[u8], name2: &str, b: &[u8]) -> Option<Vec<Str
 }
 
 pub fn fc<H: Host>(me: &mut Interpreter<H>, rest: &str, io: &Io) -> Flow {
-    let mut o = Options { ignore_case: false, numbers: false, blanks: false };
+    let dos = me.dialect == crate::interp::Dialect::Command;
+    let mut o = Options { ignore_case: false, numbers: false, blanks: false, dos };
     let mut binary = false;
     let mut names = Vec::new();
     for arg in split_program_args(rest) {
@@ -197,9 +209,32 @@ pub fn fc<H: Host>(me: &mut Interpreter<H>, rest: &str, io: &Io) -> Flow {
         }
     }
     let [name1, name2] = names.as_slice() else {
+        if dos {
+            // FC.EXE of MS-DOS 6.22 reports on stdout; only this sets ERRORLEVEL (recorded).
+            me.outln(io, "FC: Insufficient number of filespecs");
+            return done(me, 1);
+        }
         me.errln(io, "FC: Insufficient number of file specifications");
         return done(me, 2);
     };
+    if dos {
+        // FC.EXE of MS-DOS 6.22 finds its first file, so a wildcard matches and APPEND answers only
+        // with /X:ON, and opens its second (recorded). Each match is compared with the second file.
+        let full1 = me.resolve_for_finding(name1);
+        let dir = winpath::parent(&full1);
+        let folder = &name1[..name1.len() - winpath::file_name(name1).len()];
+        let found = me.matching(&dir, winpath::file_name(&full1), Some(false));
+        if found.is_empty() {
+            me.outln(io, &format!("File(s) not found : {}", name1.to_uppercase()));
+            return done(me, 0);
+        }
+        let path2 = me.resolve_for_reading(name2);
+        for f in found {
+            let shown = format!("{folder}{f}").to_uppercase();
+            compare_files(me, io, (&shown, &winpath::join(&dir, &f)), (&name2.to_uppercase(), &path2), binary, &o);
+        }
+        return done(me, 0);
+    }
     // fc.exe names the first file with its folder as typed and its name as it is spelled on disk,
     // the second in upper case (recorded; Wine keeps both as typed). The header comes before a
     // file that cannot be opened is reported.
@@ -214,17 +249,35 @@ pub fn fc<H: Host>(me: &mut Interpreter<H>, rest: &str, io: &Io) -> Flow {
         }
         _ => name1.clone(),
     };
-    let name1 = &name1;
-    let name2 = &name2.to_uppercase();
+    let path2 = me.resolve_for_reading(name2);
+    let code = compare_files(me, io, (&name1, &full1), (&name2.to_uppercase(), &path2), binary, &o);
+    done(me, code)
+}
+
+/// Compares two files under the names FC shows for them: the header, then the report or the file
+/// that cannot be opened. Returns cmd's exit code (COMMAND's FC always exits with 0).
+fn compare_files<H: Host>(
+    me: &mut Interpreter<H>,
+    io: &Io,
+    (name1, path1): (&str, &str),
+    (name2, path2): (&str, &str),
+    binary: bool,
+    o: &Options,
+) -> i32 {
     me.outln(io, &format!("Comparing files {name1} and {name2}"));
     let mut data = Vec::new();
-    for name in [name1, name2] {
-        match me.host.read_file(&me.resolve_for_reading(name)) {
+    for (name, path) in [(name1, path1), (name2, path2)] {
+        match me.host.read_file(path) {
             Ok(bytes) => data.push(bytes),
             Err(_) => {
+                if o.dos {
+                    me.outln(io, &format!("FC: cannot open {} - No such file or directory", name.to_uppercase()));
+                    me.outln(io, "");
+                    return 0;
+                }
                 me.errln(io, &format!("FC: cannot open {} - No such file or folder", name.to_uppercase()));
                 me.errln(io, "");
-                return done(me, 2);
+                return 2;
             }
         }
     }
@@ -232,19 +285,19 @@ pub fn fc<H: Host>(me: &mut Interpreter<H>, rest: &str, io: &Io) -> Flow {
         compare_bytes(name1, &data[0], name2, &data[1])
     } else {
         let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
-        compare_lines(name1, &text(&data[0]), name2, &text(&data[1]), &o)
+        compare_lines(name1, &text(&data[0]), name2, &text(&data[1]), o)
     };
     match report {
         None => {
             me.outln(io, "FC: no differences encountered");
             me.outln(io, "");
-            done(me, 0)
+            0
         }
         Some(lines) => {
             for l in lines {
                 me.outln(io, &l);
             }
-            done(me, 1)
+            if o.dos { 0 } else { 1 }
         }
     }
 }
@@ -254,8 +307,17 @@ mod tests {
     use super::*;
 
     fn lines(a: &str, b: &str) -> Option<String> {
-        let o = Options { ignore_case: false, numbers: false, blanks: false };
+        let o = Options { ignore_case: false, numbers: false, blanks: false, dos: false };
         compare_lines("a.txt", a, "b.txt", b, &o).map(|l| l.join("\n"))
+    }
+
+    #[test]
+    fn ms_dos_shows_no_context_before_lines_only_one_file_has_at_its_end() {
+        let o = Options { ignore_case: false, numbers: false, blanks: false, dos: true };
+        let got = compare_lines("A", "1\n2\n3\n", "B", "1\n2\n3\n4\n", &o).unwrap().join("\n");
+        assert_eq!(got, "***** A\n***** B\n4\n*****\n\n");
+        let got = compare_lines("A", "1\n2\n3\n", "B", "1\n2\nX\n", &o).unwrap().join("\n");
+        assert_eq!(got, "***** A\n2\n3\n***** B\n2\nX\n*****\n\n");
     }
 
     #[test]
@@ -283,9 +345,9 @@ mod tests {
 
     #[test]
     fn options_change_what_is_equal() {
-        let o = Options { ignore_case: true, numbers: false, blanks: true };
+        let o = Options { ignore_case: true, numbers: false, blanks: true, dos: false };
         assert_eq!(compare_lines("a", "A  b\n", "b", "a b\n", &o), None);
-        let n = Options { ignore_case: false, numbers: true, blanks: false };
+        let n = Options { ignore_case: false, numbers: true, blanks: false, dos: false };
         let got = compare_lines("a", "x\ny\n", "b", "x\nz\n", &n).unwrap();
         assert_eq!(got[1], "    1:  x");
     }

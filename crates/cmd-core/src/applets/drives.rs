@@ -25,6 +25,17 @@ pub fn volume_lines(drive: char, volume: &VolumeInfo, indent: &str) -> [String; 
     [name, serial]
 }
 
+/// The heading MS-DOS 6.22's `VOL` and `DIR` print: an empty line, the label padded to its 11
+/// characters (or *has no label*, no period), the serial number (recorded).
+pub fn dos_volume_lines(drive: char, volume: &VolumeInfo) -> [String; 3] {
+    let name = match volume.label.as_deref().filter(|l| !l.is_empty()) {
+        Some(label) => format!(" Volume in drive {drive} is {label:<11}"),
+        None => format!(" Volume in drive {drive} has no label"),
+    };
+    let serial = format!(" Volume Serial Number is {:04X}-{:04X}", volume.serial >> 16, volume.serial & 0xFFFF);
+    [String::new(), name, serial]
+}
+
 fn fail<H: Host>(me: &mut Interpreter<H>, io: &Io, message: &str) -> Flow {
     me.errln(io, message);
     done(me, 1)

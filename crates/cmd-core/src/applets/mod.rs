@@ -137,7 +137,7 @@ fn loadhigh<H: Host>(me: &mut Interpreter<H>, rest: &str, io: &Io) -> Flow {
     me.run_command(name, args, io, false)
 }
 
-pub use drives::volume_lines;
+pub use drives::{dos_volume_lines, volume_lines};
 
 /// Asks a `[yn]` question: a key at the console, the first character of a line otherwise. The
 /// answer is echoed. The end of input answers no.
@@ -501,8 +501,16 @@ fn sort<H: Host>(me: &mut Interpreter<H>, rest: &str, io: &Io) -> Flow {
     done(me, 0)
 }
 
-/// `MORE [files]`: passes the text through (no paging when not interactive).
+/// `MORE [files]`: passes the text through (no paging when not interactive). MS-DOS 6.22's MORE
+/// reads standard input only and starts with an empty line (recorded).
 fn more<H: Host>(me: &mut Interpreter<H>, rest: &str, io: &Io) -> Flow {
+    if me.dialect == Dialect::Command {
+        if !split_program_args(rest).is_empty() {
+            me.errln(io, "Too many arguments in command line");
+            return done(me, 1);
+        }
+        me.outln(io, "");
+    }
     let files: Vec<String> = split_program_args(rest).into_iter().filter(|a| !a.starts_with('/')).collect();
     let mut pager = match (&io.stdout, me.host.is_interactive(), me.host.console_size()) {
         (crate::host::Sink::Console, true, Some((columns, rows))) => Some(Pager::new(columns, rows)),

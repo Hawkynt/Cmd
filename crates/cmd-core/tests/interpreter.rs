@@ -1614,9 +1614,29 @@ fn append_lets_readers_find_data_files() {
     i.run_line("TYPE DATA.TXT");
     i.run_line("FIND \"ell\" DATA.TXT");
     i.run_line("SORT <DATA.TXT");
-    i.run_line("COPY DATA.TXT COPIED.TXT >NUL");
     assert_eq!(host.stdout(), "hello\n\n---------- DATA.TXT\nhello\nhello\n");
+}
+
+#[test]
+fn append_reaches_copy_and_fc_only_with_x_on() {
+    let (host, mut i) = append_world();
+    i.run_line("APPEND SUB");
+    i.run_line("COPY DATA.TXT COPIED.TXT >NUL");
+    i.run_line("FC DATA.TXT SUB\\DATA.TXT");
+    assert!(!host.0.borrow().files.contains_key("C:\\WORK\\COPIED.TXT"));
+    assert_eq!(host.stdout(), "File(s) not found : DATA.TXT\n");
+    i.run_line("APPEND /X:ON");
+    i.run_line("COPY DATA.TXT COPIED.TXT >NUL");
     assert!(host.0.borrow().files.contains_key("C:\\WORK\\COPIED.TXT"));
+}
+
+#[test]
+fn append_does_not_retry_a_missing_folder() {
+    let (host, mut i) = append_world();
+    i.run_line("APPEND SUB");
+    i.run_line("TYPE NOSUCH\\DATA.TXT");
+    assert_eq!(host.stdout(), "");
+    assert_eq!(host.stderr(), "Path not found - NOSUCH\\DATA.TXT\n");
 }
 
 #[test]
@@ -1642,6 +1662,7 @@ fn append_never_redirects_writes() {
 #[test]
 fn append_path_off_leaves_names_with_a_folder_alone() {
     let (host, mut i) = append_world();
+    host.dir("C:\\work\\X");
     i.run_line("APPEND SUB /PATH:OFF");
     i.run_line("TYPE X\\DATA.TXT");
     i.run_line("APPEND /PATH:ON");
@@ -1671,4 +1692,41 @@ fn mode_con_reports_the_code_page_chcp_selected() {
     i.run_line("chcp 65001 >nul");
     i.run_line("mode con | find \"Code page\"");
     assert_eq!(host.stdout(), "    Code page:      850\n    Code page:      65001\n");
+}
+
+#[test]
+fn command_com_has_no_dynamic_variables() {
+    let host = given();
+    let dos = Options { dialect: Dialect::Command, extensions: false, ..Options::default() };
+    host.file("C:\\tools\\dyn.bat", "@echo off\necho [%errorlevel%] [%cd%] [%random%]\n");
+    interpreter(&host, dos).run_batch("C:\\tools\\dyn.bat", "dyn", "");
+    assert_eq!(host.stdout(), "[] [] []\n");
+}
+
+#[test]
+fn command_dir_and_vol_speak_ms_dos() {
+    let host = given();
+    host.dir("C:\\work\\p").file("C:\\work\\p\\A.TXT", "");
+    host.0.borrow_mut().volume = Some(VolumeInfo {
+        label: Some("MS-DOS_6".into()),
+        serial: 0x375a_8091,
+        free: 2_133_852_160,
+        ..Default::default()
+    });
+    let dos = Options { dialect: Dialect::Command, extensions: false, ..Options::default() };
+    let mut i = interpreter(&host, dos);
+    i.run_line("vol");
+    i.run_line("dir nosuch\\x.txt");
+    i.run_line("dir p\\nosuch.txt");
+    // DIR /B says nothing when nothing matches.
+    i.run_line("dir /b p\\nosuch.txt");
+    i.run_line("dir /x");
+    i.run_line("dir /oq");
+    // As MS-DOS 6.22 printed them in QEMU (the messages from its text screen).
+    let heading = "\n Volume in drive C is MS-DOS_6   \n Volume Serial Number is 375A-8091\n";
+    assert_eq!(host.stdout(), format!("{heading}{heading}{heading} Directory of C:\\WORK\\P\n\n"));
+    assert_eq!(
+        host.stderr(),
+        "Path not found\nFile not found\nInvalid switch -  /x\nParameter format not correct - Q\n"
+    );
 }
