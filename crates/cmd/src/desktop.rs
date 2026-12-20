@@ -28,7 +28,8 @@ pub fn open(target: &OsStr, cwd: &Path) -> io::Result<()> {
 ///
 /// `CMD_TERMINAL` names the emulator and the words that make it run a command (`kitty -e`);
 /// `{title}` in it stands for the title. Otherwise the first available of `x-terminal-emulator`,
-/// `gnome-terminal`, `konsole` and `xterm`, with a display only.
+/// `gnome-terminal`, `konsole` and `xterm`, with a display only. Windows opens its own windows.
+#[cfg(not(windows))]
 pub fn terminal(
     cmd_terminal: Option<&str>,
     has_display: bool,
@@ -58,11 +59,12 @@ pub fn terminal(
 }
 
 /// Whether a program of that name is on the host's `PATH`.
+#[cfg(not(windows))]
 pub fn on_path(name: &str, path: Option<&str>) -> bool {
     path.unwrap_or("").split(':').filter(|d| !d.is_empty()).any(|d| Path::new(d).join(name).is_file())
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(windows)))]
 mod tests {
     use super::*;
 

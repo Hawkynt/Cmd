@@ -29,7 +29,8 @@ pub fn install(second_ends: bool) {
     }
 }
 
-/// Records an interrupt the handler did not see (a child that died of SIGINT).
+/// Records an interrupt the handler did not see (a child that died of SIGINT; Unix only).
+#[cfg(unix)]
 pub fn note() {
     PENDING.store(true, Ordering::SeqCst);
 }
