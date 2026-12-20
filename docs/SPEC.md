@@ -310,7 +310,7 @@ other dialect the name falls through to program lookup like any unknown command.
 
 | Applet | Status | Notes |
 | --- | :---: | --- |
-| `FIND` | ✅ | `/V /C /N /I`, files or stdin. |
+| `FIND` | ✅ | `/V /C /N /I`, files or stdin. An empty string matches no line, so `FIND /V ""` passes every line. |
 | `FINDSTR` | ⚠️ | `/I /V /L /R /B /E /X /N /M /C:`; regex `. * ^ $ [..] [^..] \< \> \x`. No `/S`, `/G`, `/F`. |
 | `SORT` | ⚠️ | Case-insensitive, `/R`. No `/+n`. |
 | `MORE` | ⚠️ | Passes text through; no paging. |

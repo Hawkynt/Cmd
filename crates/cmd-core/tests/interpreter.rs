@@ -405,6 +405,13 @@ fn a_called_batch_file_returns() {
 }
 
 #[test]
+fn find_with_an_empty_string_matches_no_line() {
+    let host = given();
+    run_script(&host, "@echo off\n(echo a& echo b) | find /v \"\"\n(echo c) | find \"\"\necho %errorlevel%\n");
+    assert_eq!(host.stdout(), "a\nb\n1\n");
+}
+
+#[test]
 fn echo_on_shows_each_command_after_the_prompt() {
     let host = given();
     host.file("C:\\tools\\script.bat", "echo hi\n@echo quiet\n");
