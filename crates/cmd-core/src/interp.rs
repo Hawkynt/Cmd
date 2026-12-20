@@ -158,6 +158,9 @@ struct Frame {
     args: Vec<String>,
     all_args: String,
     locals_base: usize,
+    /// How many FOR variables were active at the CALL: those are the caller's, visible in this
+    /// frame only inside a FOR body of its own (spec §5.1).
+    for_base: usize,
     /// `%0` still names the script itself (no SHIFT has moved it).
     arg0_is_script: bool,
 }
@@ -376,15 +379,16 @@ impl<H: Host> Interpreter<H> {
             args: argv,
             all_args: args.trim_start_matches(is_delim).to_string(),
             locals_base: self.locals.len(),
+            for_base: self.for_vars.len(),
             arg0_is_script: !is_label,
         });
-        let saved_for = std::mem::take(&mut self.for_vars);
+        let for_base = self.for_vars.len();
         let flow = self.run_frame();
         self.batch_end_code = self.last_code;
         if self.frames.len() == 1 {
             self.top_code = Some(self.last_code);
         }
-        self.for_vars = saved_for;
+        self.for_vars.truncate(for_base);
         let frame = self.frames.pop().expect("frame");
         while self.locals.len() > frame.locals_base {
             self.endlocal();
@@ -515,7 +519,7 @@ impl<H: Host> Interpreter<H> {
     /// ECHO ON shows each run of a FOR body, its variables filled in.
     fn echo_for_body(&mut self, body: &Node) {
         if self.echo && !matches!(body, Node::Simple(s) if s.quiet) && self.in_batch() {
-            let text = expand::for_vars(&crate::render::render(body), &self.for_vars, self);
+            let text = expand::for_vars(&crate::render::render(body), self.active_for_vars(), self);
             self.echo_command(&text);
         }
     }
@@ -621,8 +625,17 @@ impl<H: Host> Interpreter<H> {
 
     // ------------------------------------------------------------------ execution
 
+    /// The FOR variables phase 4 substitutes: a called frame sees its caller's only inside a FOR
+    /// body of its own (spec §5.1).
+    pub(crate) fn active_for_vars(&self) -> &[(char, String)] {
+        match self.frames.last() {
+            Some(frame) if self.for_vars.len() == frame.for_base => &self.for_vars[frame.for_base..],
+            _ => &self.for_vars,
+        }
+    }
+
     pub(crate) fn late_expand(&self, text: &str) -> String {
-        let t = expand::for_vars(text, &self.for_vars, self);
+        let t = expand::for_vars(text, self.active_for_vars(), self);
         if self.delayed { expand::delayed(&t, self) } else { t }
     }
 

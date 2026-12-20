@@ -412,6 +412,22 @@ fn find_with_an_empty_string_matches_no_line() {
 }
 
 #[test]
+fn a_called_batch_file_sees_the_callers_for_variable_only_inside_its_own_for_body() {
+    let host = given();
+    host.file("C:\\tools\\other.bat", "@for %%x in (.) do echo [%%a][%%x]\n@echo [%%a]\n");
+    run_script(&host, "@echo off\nfor %%a in (one) do call other.bat\necho [%%a]\n");
+    assert_eq!(host.stdout(), "[one][.]\n[%a]\n[%a]\n");
+}
+
+#[test]
+fn the_callers_loop_keeps_substituting_after_a_call_inside_it() {
+    let host = given();
+    host.file("C:\\tools\\other.bat", "@for %%x in (.) do @rem %%a\n");
+    run_script(&host, "@echo off\nfor %%a in (1 2 3) do (call other.bat\necho %%a)\n");
+    assert_eq!(host.stdout(), "1\n2\n3\n");
+}
+
+#[test]
 fn echo_on_shows_each_command_after_the_prompt() {
     let host = given();
     host.file("C:\\tools\\script.bat", "echo hi\n@echo quiet\n");

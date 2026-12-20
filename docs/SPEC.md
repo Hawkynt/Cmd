@@ -45,6 +45,7 @@ changes beyond that is taken from COMMAND.COM's own source (MS-DOS 4.0, MIT, see
 | **frame** | One running batch context: script, position, parameters, SETLOCAL base. `CALL` pushes one. |
 | **parameter** | `%0`–`%9`, `%*`; shifted by `SHIFT`. |
 | **FOR variable** | `%%X` in a batch file, `%X` on the command line; one letter, case-sensitive. |
+| **inherited FOR variable** | A FOR variable of a calling frame, visible inside the FOR bodies of the called frame (§5.1). |
 | **ERRORLEVEL** | The status variable commands set; `IF ERRORLEVEL n` means "≥ n". |
 | **success code** | The status `&&` and `||` look at. For programs it equals their exit code; built-ins report it separately and often leave ERRORLEVEL alone. |
 | **extensions** | The cmd-only behaviour of §1. |
@@ -208,8 +209,11 @@ Keywords are matched case-insensitively and only as whole words. The tree types 
   pushes one on another script. A batch file named without `CALL` **replaces** the running one.
 - `CALL command` percent-expands its text a second time (`call echo %%x%%`), starts from
   ERRORLEVEL 0, and runs the command. `(call )` sets ERRORLEVEL 0, `(call)` sets 1.
-- ⚠️ FOR variables of the caller are not visible in a called frame. cmd exposes them inside any
-  FOR body the callee runs; that quirk is not reproduced yet.
+- The FOR variables active at a `CALL` stay defined in the called frame, but only inside a FOR
+  body of that frame (*inherited FOR variables*): there `%%a` of the caller is substituted
+  (phase 4), the callee's own variables shadowing it; outside any FOR body of the callee they are
+  plain text (`echo %%a` prints `%a`). This carries through every level of nesting, works for a
+  called batch file as for a label, and path modifiers apply (`%%~nxa`).
 - `SETLOCAL` saves environment, current directories, extensions and delayed expansion (32 levels
   per frame); `ENDLOCAL` restores; a frame's leftover levels are restored when it ends.
   `endlocal & set x=%x%` works because phase 1 ran before `ENDLOCAL`.
