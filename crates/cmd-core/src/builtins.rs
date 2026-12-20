@@ -292,7 +292,12 @@ impl<H: Host> Interpreter<H> {
                     return Some(Flow::Next);
                 }
                 let volume = self.host.volume(drive).unwrap_or_default();
-                for line in crate::applets::volume_lines(drive, &volume, " ") {
+                let lines: Vec<String> = if self.dialect == Dialect::Command {
+                    crate::applets::dos_volume_lines(drive, &volume).into()
+                } else {
+                    crate::applets::volume_lines(drive, &volume, " ").into()
+                };
+                for line in lines {
                     self.outln(io, &line);
                 }
                 self.ok()
@@ -1208,6 +1213,9 @@ impl<H: Host> Interpreter<H> {
     }
 
     fn cmd_dir(&mut self, rest: &str, io: &Io) -> Flow {
+        if self.dialect == Dialect::Command {
+            return self.dir_dos(rest, io);
+        }
         // DIRCMD's switches come first; the command line's follow them.
         let preset = self.env.get("DIRCMD").unwrap_or("").to_string();
         let (mut flags, _) = switches(&preset);
@@ -1368,6 +1376,162 @@ impl<H: Host> Interpreter<H> {
             }
             if let Some(v) = &volume {
                 say(self, &format!("{:>16} Dir(s)  {:>14} bytes free", total_dirs, grouped(v.free)));
+            }
+        }
+        self.ok()
+    }
+
+    /// MS-DOS 6.22's DIR (recorded): the `NAME     EXT   size mm-dd-yy  hh:mmx` listing in upper case,
+    /// folders counted with the files, `/W` columns, `/S` with *Total files listed:*, and its own
+    /// messages on the console.
+    fn dir_dos(&mut self, rest: &str, io: &Io) -> Flow {
+        let preset = self.env.get("DIRCMD").unwrap_or("").to_string();
+        let mut flags = Vec::new();
+        let mut args = Vec::new();
+        for word in split_batch_args(&preset).into_iter().chain(split_batch_args(rest)) {
+            let Some(switches) = word.strip_prefix('/') else {
+                args.push(strip_quotes(&word).into_owned());
+                continue;
+            };
+            for typed in switches.split('/').filter(|s| !s.is_empty()) {
+                let upper = typed.to_uppercase();
+                let name = upper.strip_prefix('-').unwrap_or(&upper);
+                if !matches!(name.chars().next(), Some('P' | 'W' | 'A' | 'O' | 'S' | 'B' | 'L' | 'C')) {
+                    self.errln(io, &format!("Invalid switch -  /{typed}"));
+                    return self.ok();
+                }
+                if let Some(keys) = name.strip_prefix('O') {
+                    let bad: String =
+                        keys.trim_start_matches(':').chars().filter(|c| !"NESDGC-".contains(*c)).collect();
+                    if !bad.is_empty() {
+                        self.errln(io, &format!("Parameter format not correct - {bad}"));
+                        return self.ok();
+                    }
+                }
+                flags.push(upper);
+            }
+        }
+        let opts = DirOptions::parse(&flags);
+        let lower = flags.iter().any(|f| f == "L");
+        let case = |name: &str| if lower { name.to_lowercase() } else { name.to_uppercase() };
+        let target = args.first().cloned().unwrap_or_else(|| ".".into());
+        let mut full = self.abs(&target);
+        let mut pattern = "*".to_string();
+        if !self.host.metadata(&full).is_some_and(|m| m.is_dir) {
+            pattern = winpath::file_name(&full).to_string();
+            full = winpath::parent(&full);
+        }
+        let drive = winpath::drive_of(&full).unwrap_or('C');
+        let volume = self.host.volume(drive);
+        let header = !opts.bare;
+        if header {
+            for line in crate::applets::dos_volume_lines(drive, &volume.clone().unwrap_or_default()) {
+                self.outln(io, &line);
+            }
+        }
+        if self.host.metadata(&full).is_none_or(|m| !m.is_dir) {
+            self.errln(io, "Path not found");
+            return self.ok();
+        }
+        let summary = |count: u64, bytes: u64| format!("{count:>9} file(s){:>15} bytes", grouped(bytes));
+        let mut dirs = vec![full.clone()];
+        let (mut total_count, mut total_bytes) = (0u64, 0u64);
+        let mut found_any = false;
+        let mut i = 0;
+        while i < dirs.len() {
+            let d = dirs[i].clone();
+            i += 1;
+            let mut entries = self.host.read_dir(&d).unwrap_or_default();
+            entries.sort_by_key(|e| e.name.to_lowercase());
+            if opts.recursive {
+                let below =
+                    entries.iter().filter(|e| e.info.is_dir && !e.info.hidden).map(|e| winpath::join(&d, &e.name));
+                let below: Vec<String> = below.collect();
+                dirs.splice(i..i, below);
+            }
+            let mut shown: Vec<crate::host::DirEntry> = entries
+                .into_iter()
+                .filter(|e| winpath::wildcard_match(&pattern, &e.name) && opts.filter.matches(&e.info))
+                .collect();
+            let is_root = winpath::split_drive(&d).1.trim_matches('\\').is_empty();
+            if !opts.bare && !is_root && (pattern == "*" || pattern == "*.*") {
+                let dot = |name: &str| crate::host::DirEntry {
+                    name: name.to_string(),
+                    info: crate::host::FileInfo {
+                        is_dir: true,
+                        modified: self.host.metadata(&d).and_then(|m| m.modified),
+                        ..Default::default()
+                    },
+                };
+                if opts.filter.matches(&dot(".").info) {
+                    shown.insert(0, dot(".."));
+                    shown.insert(0, dot("."));
+                }
+            }
+            if let Some(order) = &opts.order {
+                order.sort(&mut shown);
+            }
+            let heading = |me: &mut Self| {
+                if opts.recursive {
+                    me.outln(io, "");
+                    me.outln(io, &format!("Directory of {}", d.to_uppercase()));
+                } else {
+                    me.outln(io, &format!(" Directory of {}", d.to_uppercase()));
+                }
+                me.outln(io, "");
+            };
+            if shown.is_empty() {
+                if header && !opts.recursive {
+                    heading(self);
+                }
+                continue;
+            }
+            found_any = true;
+            if opts.bare {
+                for e in &shown {
+                    let line = if opts.recursive { winpath::join(&d, &e.name).to_uppercase() } else { case(&e.name) };
+                    self.outln(io, &if lower { line.to_lowercase() } else { line });
+                }
+                continue;
+            }
+            heading(self);
+            if opts.wide {
+                let cells: Vec<String> = shown
+                    .iter()
+                    .map(|e| {
+                        if e.info.is_dir {
+                            format!("{:<14}", format!("[{}]", case(&e.name)))
+                        } else {
+                            format!("{:<12}", case(&e.name))
+                        }
+                    })
+                    .collect();
+                for row in cells.chunks(5) {
+                    self.outln(io, &row.join("\t"));
+                }
+            } else {
+                for e in &shown {
+                    self.outln(io, &dos_dir_line(&case(&e.name), &e.info));
+                }
+            }
+            let count = shown.len() as u64;
+            let bytes: u64 = shown.iter().filter(|e| !e.info.is_dir).map(|e| e.info.size).sum();
+            self.outln(io, &summary(count, bytes));
+            total_count += count;
+            total_bytes += bytes;
+        }
+        if !found_any {
+            self.errln(io, "File not found");
+            return self.ok();
+        }
+        if !opts.bare {
+            if opts.recursive {
+                self.outln(io, "");
+                self.outln(io, "Total files listed:");
+                self.outln(io, &summary(total_count, total_bytes));
+            }
+            if let Some(v) = &volume {
+                self.outln(io, &format!("{:>32} bytes free", grouped(v.free)));
             }
         }
         self.ok()
@@ -1845,6 +2009,29 @@ struct CopyOperand {
 /// COPY's operands in groups: each group is one argument, its parts joined by `+`. `/A` and `/B`
 /// apply to the file they follow and every later one, or before any file to all of them, as
 /// recorded from cmd.exe. `None` for an empty command line.
+/// One line of MS-DOS 6.22's DIR: the name in 8 and the extension in 3 columns (a longer name as it
+/// is), the size in 14 or `<DIR>`, the date as `mm-dd-yy` and the time as `hh:mm` with `a`/`p`.
+fn dos_dir_line(name: &str, info: &crate::host::FileInfo) -> String {
+    let (stem, ext) = match name.rfind('.') {
+        Some(k) if k > 0 && name != ".." => (&name[..k], &name[k + 1..]),
+        _ => (name, ""),
+    };
+    let column = if stem.len() <= 8 && ext.len() <= 3 { format!("{stem:<8} {ext:<3}") } else { format!("{name:<12}") };
+    let size = if info.is_dir { " <DIR>        ".to_string() } else { format!("{:>14}", grouped(info.size)) };
+    let stamp = info
+        .modified
+        .map(|t| {
+            let hour = match t.hour % 12 {
+                0 => 12,
+                h => h,
+            };
+            let half = if t.hour < 12 { 'a' } else { 'p' };
+            format!(" {:02}-{:02}-{:02}  {hour:>2}:{:02}{half}", t.month, t.day, t.year % 100, t.minute)
+        })
+        .unwrap_or_default();
+    format!("{column}{size}{stamp}")
+}
+
 /// A file name as MS-DOS reports one it could not find: upper case, with a `*` widened to the `?`s
 /// that fill the rest of the 8-letter name or 3-letter extension (`nosuch*.txt` is `NOSUCH??.TXT`).
 fn fcb_spelling(path: &str) -> String {
@@ -1971,6 +2158,36 @@ pub(crate) fn seed_associations<H: Host>(me: &mut Interpreter<H>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ms_dos_dir_lines_as_recorded() {
+        let at =
+            |hour| crate::host::LocalTime { year: 2026, month: 12, day: 20, hour, minute: 13, ..Default::default() };
+        let file = |name: &str, size, hour| {
+            let info = crate::host::FileInfo { size, modified: Some(at(hour)), ..Default::default() };
+            dos_dir_line(name, &info)
+        };
+        let folder = |name: &str| {
+            let info = crate::host::FileInfo { is_dir: true, modified: Some(at(11)), ..Default::default() };
+            dos_dir_line(name, &info)
+        };
+        // Lines from MS-DOS 6.22 in QEMU.
+        assert_eq!(file("A.LOG", 10, 11), "A        LOG            10 12-20-26  11:13a");
+        assert_eq!(file("D", 0, 11), "D                        0 12-20-26  11:13a");
+        assert_eq!(folder("."), ".            <DIR>         12-20-26  11:13a");
+        assert_eq!(folder(".."), "..           <DIR>         12-20-26  11:13a");
+        assert_eq!(folder("ZDIR"), "ZDIR         <DIR>         12-20-26  11:13a");
+        // Thousands separators and the afternoon as DIR's totals show them.
+        assert_eq!(file("BIG.DAT", 1_234_567, 15), "BIG      DAT     1,234,567 12-20-26   3:13p");
+        assert_eq!(file("M.TXT", 1, 0), "M        TXT             1 12-20-26  12:13a");
+    }
+
+    #[test]
+    fn fcb_spelling_widens_stars() {
+        assert_eq!(fcb_spelling("nosuch*.txt"), "NOSUCH??.TXT");
+        assert_eq!(fcb_spelling("sub\\*.t*"), "SUB\\????????.T??");
+        assert_eq!(fcb_spelling("plain.txt"), "PLAIN.TXT");
+    }
 
     #[test]
     fn rename_patterns() {

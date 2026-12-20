@@ -137,7 +137,7 @@ fn loadhigh<H: Host>(me: &mut Interpreter<H>, rest: &str, io: &Io) -> Flow {
     me.run_command(name, args, io, false)
 }
 
-pub use drives::volume_lines;
+pub use drives::{dos_volume_lines, volume_lines};
 
 /// Asks a `[yn]` question: a key at the console, the first character of a line otherwise. The
 /// answer is echoed. The end of input answers no.

@@ -1681,3 +1681,29 @@ fn command_com_has_no_dynamic_variables() {
     interpreter(&host, dos).run_batch("C:\\tools\\dyn.bat", "dyn", "");
     assert_eq!(host.stdout(), "[] [] []\n");
 }
+
+#[test]
+fn command_dir_and_vol_speak_ms_dos() {
+    let host = given();
+    host.dir("C:\\work\\p").file("C:\\work\\p\\A.TXT", "");
+    host.0.borrow_mut().volume = Some(VolumeInfo {
+        label: Some("MS-DOS_6".into()),
+        serial: 0x375a_8091,
+        free: 2_133_852_160,
+        ..Default::default()
+    });
+    let dos = Options { dialect: Dialect::Command, extensions: false, ..Options::default() };
+    let mut i = interpreter(&host, dos);
+    i.run_line("vol");
+    i.run_line("dir nosuch\\x.txt");
+    i.run_line("dir p\\nosuch.txt");
+    i.run_line("dir /x");
+    i.run_line("dir /oq");
+    // As MS-DOS 6.22 printed them in QEMU (the messages from its text screen).
+    let heading = "\n Volume in drive C is MS-DOS_6   \n Volume Serial Number is 375A-8091\n";
+    assert_eq!(host.stdout(), format!("{heading}{heading}{heading} Directory of C:\\WORK\\P\n\n"));
+    assert_eq!(
+        host.stderr(),
+        "Path not found\nFile not found\nInvalid switch -  /x\nParameter format not correct - Q\n"
+    );
+}
