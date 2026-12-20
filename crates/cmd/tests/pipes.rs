@@ -65,8 +65,17 @@ fn a_chain_of_programs_streams() {
 #[test]
 fn an_internal_producer_stops_when_its_reader_is_gone() {
     let (out, err) = run("internal-left", "(for /l %i in (1,0,2) do @echo y) | head -n 1", Duration::from_secs(10));
-    assert_eq!(out, "y\n");
+    // The block runs in a child as `( for … do @echo y )`, so each line ends in the blank before `)`.
+    assert_eq!(out, "y \n");
     assert_eq!(err.matches("The process tried to write to a nonexistent pipe.").count(), 1, "stderr: {err}");
+}
+
+// Given an internal block on the left and a program on the right, then the block still runs in a
+// child interpreter, as cmd.exe runs it: its lines come out with the blank of `( echo a & echo b )`.
+#[test]
+fn an_internal_side_feeding_a_program_runs_in_a_child() {
+    let (out, _) = run("internal-to-program", "(echo a& echo b) | cat", Duration::from_secs(10));
+    assert_eq!(out, "a \nb \n");
 }
 
 // Given an endless program on the left and an internal filter on the right that stops early,
@@ -116,5 +125,40 @@ fn find_answers_line_by_line() {
     });
     let line = rx.recv_timeout(Duration::from_millis(1500)).expect("FIND held its output back");
     assert_eq!(line, "first\n");
+    child.wait().unwrap();
+}
+
+// Given an endless internal producer and an internal reader that takes one line, when they are
+// piped, then the producer runs in a child interpreter, is told once that its reader is gone, and
+// the pipe ends.
+#[test]
+fn two_internal_sides_stream() {
+    let (out, err) =
+        run("internal-both", "(for /l %i in (1,0,2) do @echo y) | set /p first=& echo done", Duration::from_secs(10));
+    assert_eq!(out, "done\n");
+    assert_eq!(err.matches("The process tried to write to a nonexistent pipe.").count(), 1, "stderr: {err}");
+}
+
+// Given an internal left side that pauses between two lines and an internal filter on the right,
+// then the filter shows the first line while the left side is still running.
+#[test]
+#[ignore = "Slow: waits for a two-second producer"]
+fn an_internal_reader_sees_an_internal_writer_line_by_line() {
+    let mut child = Command::new(cmd())
+        .args(["/c", "(echo first& ping -n 3 127.0.0.1 >nul& echo second) | find /v \"zz\""])
+        .current_dir(workdir("internal-line-by-line"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut line = String::new();
+        let _ = BufReader::new(stdout).read_line(&mut line);
+        let _ = tx.send(line);
+    });
+    let line = rx.recv_timeout(Duration::from_millis(1500)).expect("the left side's output was held back");
+    assert_eq!(line.trim_end(), "first");
     child.wait().unwrap();
 }

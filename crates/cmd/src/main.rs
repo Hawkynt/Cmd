@@ -78,6 +78,41 @@ fn main() {
 /// arguments (see `OsHost::start`): `cmd --raw-args "<line>"`.
 pub const RAW_ARGS: &str = "--raw-args";
 
+/// On Windows a process gets its command line as one string, which cmd.exe reads as written (a
+/// trailing blank of `/c echo x ` included): everything after the program name.
+#[cfg(windows)]
+fn windows_command_line() -> Option<String> {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCommandLineW() -> *const u16;
+    }
+    // SAFETY: GetCommandLineW returns the process's NUL-terminated command line, which stays valid
+    // and unchanged for the life of the process; it is read up to its terminator only.
+    let line = unsafe {
+        let p = GetCommandLineW();
+        if p.is_null() {
+            return None;
+        }
+        let mut len = 0;
+        while *p.add(len) != 0 {
+            len += 1;
+        }
+        String::from_utf16_lossy(std::slice::from_raw_parts(p, len))
+    };
+    // The program name ends at its closing quote, or unquoted at the first blank.
+    let rest = match line.strip_prefix('"') {
+        Some(quoted) => quoted.find('"').map_or("", |i| &quoted[i + 1..]),
+        None => line.find([' ', '\t']).map_or("", |i| &line[i..]),
+    };
+    Some(rest.to_string())
+}
+
+/// Elsewhere a process gets split arguments; a parent cmd passes the raw line with [`RAW_ARGS`].
+#[cfg(not(windows))]
+fn windows_command_line() -> Option<String> {
+    None
+}
+
 /// The words of a raw command line (quotes group and are dropped) with where each ends in it.
 fn raw_words(line: &str) -> Vec<(String, usize, usize)> {
     let mut words = Vec::new();
@@ -108,8 +143,8 @@ fn run() -> i32 {
     // With a raw command line the switches come from its words, and /C, /K or a script take the rest
     // of the line exactly as written, as cmd.exe takes it.
     let mut raw: Option<(String, Vec<(usize, usize)>)> = None;
-    if argv.len() == 3 && argv[1] == RAW_ARGS {
-        let line = argv.pop().expect("three arguments");
+    let line = if argv.len() == 3 && argv[1] == RAW_ARGS { argv.pop() } else { windows_command_line() };
+    if let Some(line) = line {
         argv.truncate(1);
         let words = raw_words(&line);
         argv.extend(words.iter().map(|(w, _, _)| w.clone()));

@@ -713,8 +713,19 @@ impl<H: Host> Interpreter<H> {
     }
 
     fn exec_pipe_sides(&mut self, a: &Node, b: &Node, io: &Io) -> Flow {
+        // An internal left side runs in a child interpreter, as cmd.exe runs it in a child cmd.exe,
+        // whatever the right side is (spec §5.2). COMMAND.COM ran the sides one after the other. An
+        // unknown command stays here, where it can end the batch file with 255.
+        let left_is_program = self.runs_concurrently(a);
+        if self.dialect == Dialect::Cmd && !left_is_program && !self.names_unknown_command(a) {
+            if let Some(me) = self.host.this_interpreter() {
+                if let Some((reader, writer)) = self.host.pipe() {
+                    return self.exec_pipe_child(a, b, io, &me, reader, writer);
+                }
+            }
+        }
         let right_runs_alone = self.runs_concurrently(b);
-        let left_runs_alone = !right_runs_alone && self.runs_concurrently(a);
+        let left_runs_alone = !right_runs_alone && left_is_program;
         if right_runs_alone || left_runs_alone {
             if let Some((reader, writer)) = self.host.pipe() {
                 return self.exec_pipe_streaming(a, b, io, reader, writer, right_runs_alone);
@@ -766,6 +777,67 @@ impl<H: Host> Interpreter<H> {
             }
         }
         Flow::Next
+    }
+
+    /// The command line a child interpreter gets for an internal pipe side: the side re-rendered
+    /// from its tree with the active FOR variables filled in (phase 4), after the switches that
+    /// carry delayed expansion and extensions over (spec §5.2).
+    pub(crate) fn pipe_side_command_line(&self, node: &Node) -> String {
+        // A simple command passes through phase 5 here; a block, IF or FOR reaches the child with
+        // its `!var!` untouched, and the child runs with delayed expansion off.
+        let rendered = crate::render::render_pipe_side(node);
+        let text = match node {
+            Node::Simple(_) => self.late_expand(&rendered),
+            _ => expand::for_vars(&rendered, self.active_for_vars(), self),
+        };
+        let mut line = String::from(" /d");
+        if !self.extensions {
+            line.push_str(" /e:off");
+        }
+        line.push_str(" /c ");
+        line.push_str(&text);
+        line
+    }
+
+    /// Starts the left side in a child interpreter writing into the pipe, runs the right side
+    /// (a program or anything internal) here reading from it, then waits for the child.
+    fn exec_pipe_child(&mut self, a: &Node, b: &Node, io: &Io, me: &str, reader: Source, writer: Sink) -> Flow {
+        let children = io.background.clone().unwrap_or_default();
+        let first = children.borrow().len();
+        {
+            // The writing end must be gone from this process once the child has it, or the right
+            // side would never see the end of its input.
+            let left = Io { stdout: writer, background: Some(children.clone()), ..io.clone() };
+            let line = self.pipe_side_command_line(a);
+            let (errorlevel, last_code) = (self.errorlevel, self.last_code);
+            self.spawn(me, &line, &left, true);
+            (self.errorlevel, self.last_code) = (errorlevel, last_code);
+        }
+        self.run_side(b, &Io { stdin: reader, background: None, ..io.clone() });
+        if io.background.is_none() {
+            let ids: Vec<ChildId> = children.borrow_mut().drain(first..).collect();
+            for id in ids {
+                self.host.wait_child(id);
+            }
+        }
+        Flow::Next
+    }
+
+    /// True when `node` is a simple command that names nothing: no internal command, applet,
+    /// program or drive.
+    fn names_unknown_command(&self, node: &Node) -> bool {
+        let Node::Simple(s) = node else { return false };
+        let text = self.late_expand(&s.text);
+        let ext = self.extensions;
+        let (name, _) = parse::split_command(&text, |n| crate::builtins::is_builtin(n, ext));
+        if name.is_empty() || crate::builtins::is_builtin(name, ext) {
+            return false;
+        }
+        let bare = strip_quotes(name).to_string();
+        if bare.len() == 2 && bare.ends_with(':') {
+            return false;
+        }
+        crate::applets::lookup::<H>(&bare, self.dialect).is_none() && self.resolve(&bare).is_none()
     }
 
     /// Runs one side of a pipe in its own scope. A side whose reader went away stops there; the
@@ -1435,7 +1507,13 @@ impl<H: Host> Interpreter<H> {
 
     pub(crate) fn write(&mut self, sink: &Sink, data: &[u8]) {
         match sink {
-            Sink::Console => self.host.console_write(false, data),
+            Sink::Console => {
+                self.host.console_write(false, data);
+                if self.broken_pipe.is_none() && self.host.console_output_closed() {
+                    self.broken_pipe = Some(CONSOLE_SINK);
+                    self.errln_console("The process tried to write to a nonexistent pipe.");
+                }
+            }
             Sink::ConsoleErr => self.host.console_write(true, data),
             Sink::Null => {}
             Sink::File(f) => {
@@ -1883,6 +1961,10 @@ fn read_one_line(reader: &mut dyn BufRead) -> Option<String> {
         }
     }
 }
+
+/// The identity [`Interpreter::write`] gives this process's own standard output when its pipe
+/// broke: no shared file has it.
+const CONSOLE_SINK: usize = usize::MAX;
 
 /// The identity of a shared file, to tell which pipe broke.
 fn sink_id(f: &SharedFile) -> usize {

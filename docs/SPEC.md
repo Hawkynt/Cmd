@@ -218,7 +218,7 @@ Keywords are matched case-insensitively and only as whole words. The tree types 
   per frame); `ENDLOCAL` restores; a frame's leftover levels are restored when it ends.
   `endlocal & set x=%x%` works because phase 1 ran before `ENDLOCAL`.
 
-### 5.2 Redirection and pipes ✅ ⚠️
+### 5.2 Redirection and pipes ✅
 
 - `>`, `>>`, `<`, `n>`, `n>&m` are applied left to right. `NUL` discards, `CON` is the console.
   An unopenable target reports *The system cannot find the path specified.* and skips the command.
@@ -230,9 +230,25 @@ Keywords are matched case-insensitively and only as whole words. The tree types 
   as it is produced. In a chain of programs (`a | b | c`) all of them run at once. `FIND`,
   `FINDSTR` and `MORE` read their input line by line, so their output appears as the input arrives
   (`SORT` needs all of it first, as on Windows).
-- ⚠️ When both sides are internal (built-ins, applets, blocks, batch files), the left side runs
-  to completion first and its output is held in memory. cmd starts a child cmd for each such side;
-  this interpreter is one process.
+- An internal **left** side (built-in, applet, block, batch file) runs, as cmd.exe runs it, in a
+  child interpreter — this interpreter started again with `/d /c` and the side's text, `/E:OFF`
+  when extensions are off — whatever the right side is, and the right side runs here, so both run
+  at once and the output streams. The child gets the environment, the current directory and the side
+  re-rendered from its tree: a simple command as written, trailing blanks included; inside a
+  compound command every command trimmed, the lines of a block joined by ` & ` and the block
+  framed as `( … )`; the active FOR variables are filled in
+  (phase 4) and a simple command also passes through phase 5 here, while a block, IF or FOR
+  reaches the child with its `!var!` untouched. The child runs with delayed expansion off and,
+  the text being a new command line, phases 1 and 2 run again. Recorded from cmd.exe:
+  `echo x| more` prints `x`, `echo x | more` and `(echo x) | more` print `x `;
+  `(echo a& echo b) | more` prints `a ` and `b `;
+  `echo a^&b | more` prints `a` and reports `'b'` as unknown, `echo a^^^&b | more` prints `a&b `;
+  `echo %%path%% | more` prints the expanded PATH; `(echo !v!) | more` prints `!v! ` while
+  `echo !v! | more` prints the value; `CALL :label | more` finds no label (*Invalid attempt to
+  call batch label outside of batch script.*, ERRORLEVEL 1). A side that names an unknown command
+  stays in this interpreter, so that it can end the batch file with 255 (§5.3). COMMAND runs the
+  sides one after the other, as COMMAND.COM did through a temporary file, and so does a host that
+  cannot start a child.
 - When the reading side has gone, the left side reports *The process tried to write to a
   nonexistent pipe.* once and stops. cmd keeps running it (an endless producer would never end); a
   Unix shell ends it, and so does this.
