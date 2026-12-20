@@ -272,7 +272,9 @@ Keywords are matched case-insensitively and only as whole words. The tree types 
 
 ### 5.2 Redirection and pipes ✅
 
-- `>`, `>>`, `<`, `n>`, `n>&m` are applied left to right. `NUL` discards, `CON` is the console.
+- `>`, `>>`, `<`, `n>`, `n>&m` are applied left to right. `NUL` discards, `CON` is the console: output sent to it reaches the terminal even while the
+  interpreter's own stdout is redirected (`/dev/tty` on Unix, `CONOUT$` on Windows), and goes to
+  stdout only when there is no terminal.
   An unopenable target reports *The system cannot find the path specified.* and skips the command.
 - Each side of `a | b` runs as a child interpreter: changes to variables or the current directory
   do not survive it. ERRORLEVEL afterwards is the right side's.

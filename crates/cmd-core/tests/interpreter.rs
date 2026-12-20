@@ -25,6 +25,8 @@ struct World {
     not_ready: Vec<char>,
     /// Lines the console answers with.
     lines: Vec<String>,
+    /// A terminal is attached: `>con` writes to it (kept as the file `TERMINAL`).
+    terminal: bool,
     /// `FORMAT`: the drive that may be formatted, and the (file system, label, serial) asked for.
     formattable: Option<char>,
     formats: Vec<(String, Option<String>, u32)>,
@@ -201,6 +203,14 @@ impl Host for FakeHost {
             entry.1 = Some(Vec::new());
         }
         Ok(Box::new(MemFile { world: self.0.clone(), key }))
+    }
+    fn open_terminal(&mut self) -> Option<Box<dyn HostFile>> {
+        let mut w = self.0.borrow_mut();
+        if !w.terminal {
+            return None;
+        }
+        w.files.entry("TERMINAL".into()).or_insert(("TERMINAL".into(), Some(Vec::new())));
+        Some(Box::new(MemFile { world: self.0.clone(), key: "TERMINAL".into() }))
     }
     fn remove_file(&mut self, path: &str) -> io::Result<()> {
         self.0.borrow_mut().files.remove(&path.to_uppercase()).map(|_| ()).ok_or_else(|| io::ErrorKind::NotFound.into())
@@ -1729,4 +1739,23 @@ fn command_dir_and_vol_speak_ms_dos() {
         host.stderr(),
         "Path not found\nFile not found\nInvalid switch -  /x\nParameter format not correct - Q\n"
     );
+}
+
+#[test]
+fn con_is_the_terminal_even_while_stdout_is_redirected() {
+    let host = given();
+    host.0.borrow_mut().terminal = true;
+    let mut i = interpreter(&host, Options::default());
+    i.run_line("echo to-con>con");
+    i.run_line("echo to-stdout");
+    assert_eq!(host.stdout(), "to-stdout\n");
+    assert_eq!(host.0.borrow().files["TERMINAL"].1.as_deref(), Some(&b"to-con\n"[..]));
+}
+
+#[test]
+fn con_without_a_terminal_is_stdout() {
+    let host = given();
+    let mut i = interpreter(&host, Options::default());
+    i.run_line("echo x>con");
+    assert_eq!(host.stdout(), "x\n");
 }

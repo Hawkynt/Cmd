@@ -1084,7 +1084,11 @@ impl<H: Host> Interpreter<H> {
                     let t = strip_quotes(&self.late_expand(target)).to_string();
                     let sink = match t.to_uppercase().as_str() {
                         "NUL" => Sink::Null,
-                        "CON" => Sink::Console,
+                        // The terminal, which stays the screen while stdout is redirected.
+                        "CON" => match self.host.open_terminal() {
+                            Some(f) => Sink::File(Rc::new(RefCell::new(f))),
+                            None => Sink::Console,
+                        },
                         _ => {
                             let path = self.abs(&t);
                             match self.host.create_file(&path, *append) {
