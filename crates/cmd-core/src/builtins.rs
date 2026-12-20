@@ -825,47 +825,61 @@ impl<H: Host> Interpreter<H> {
     }
 
     fn cmd_copy(&mut self, rest: &str, io: &Io) -> Flow {
-        let (_, mut args) = switches(rest);
-        if args.is_empty() {
-            return self.fail(io, "The syntax of the command is incorrect.");
-        }
-        let dest = if args.len() > 1 { args.pop().unwrap_or_default() } else { ".".into() };
-        let mut files = Vec::new();
-        for a in &args {
-            for part in a.split('+').filter(|p| !p.is_empty()) {
-                let found = self.sources(part);
-                if found.is_empty() {
-                    self.errln(io, "The system cannot find the file specified.");
-                    self.outln(io, "        0 file(s) copied.");
-                    return self.fail(io, "");
-                }
-                files.extend(found);
+        // COPY reports a malformed command line on stdout (recorded from cmd.exe).
+        let syntax = |me: &mut Self| {
+            me.outln(io, "The syntax of the command is incorrect.");
+            me.fail(io, "")
+        };
+        let Some(groups) = copy_operands(rest) else { return syntax(self) };
+        let (sources, dest) = match groups.as_slice() {
+            [src] => (src.clone(), CopyOperand { path: ".".into(), mode: None }),
+            [src, dst] if dst.len() == 1 => (src.clone(), dst[0].clone()),
+            _ => return syntax(self),
+        };
+        let mut files: Vec<(String, Option<CopyMode>)> = Vec::new();
+        for part in &sources {
+            let found = self.sources(&part.path);
+            if found.is_empty() {
+                self.errln(io, "The system cannot find the file specified.");
+                self.outln(io, "        0 file(s) copied.");
+                return self.fail(io, "");
             }
+            files.extend(found.into_iter().map(|f| (f, part.mode)));
         }
-        let dest_full = self.abs(&dest);
+        let dest_full = self.abs(&dest.path);
         let dest_is_dir = self.host.metadata(&dest_full).is_some_and(|m| m.is_dir);
-        let concatenate = !dest_is_dir && (files.len() > 1 || args.iter().any(|a| a.contains('+')));
+        let concatenate = !dest_is_dir && (files.len() > 1 || sources.len() > 1);
         let mut copied = 0;
         if concatenate {
+            // A concatenation is ASCII unless told otherwise: each source ends at its first
+            // Ctrl+Z, and the result gets one.
             let mut data = Vec::new();
-            for f in &files {
-                data.extend(self.host.read_file(f).unwrap_or_default());
+            for (f, mode) in &files {
+                self.outln(io, winpath::file_name(f));
+                let bytes = self.host.read_file(f).unwrap_or_default();
+                data.extend(read_as(bytes, mode.unwrap_or(CopyMode::Ascii)));
             }
+            finish_as(&mut data, dest.mode.unwrap_or(CopyMode::Ascii));
             let ok = self.host.create_file(&dest_full, false).and_then(|mut out| out.write_all(&data)).is_ok();
             copied = ok as usize;
         } else {
-            for f in &files {
+            for (f, mode) in &files {
                 let target =
                     if dest_is_dir { winpath::join(&dest_full, winpath::file_name(f)) } else { dest_full.clone() };
                 if target.eq_ignore_ascii_case(f) {
                     self.errln(io, "The file cannot be copied onto itself.");
                     continue;
                 }
+                let (src_mode, dst_mode) = (mode.unwrap_or(CopyMode::Binary), dest.mode.unwrap_or(CopyMode::Binary));
                 let done = if is_nul(f) {
                     // `copy nul x` makes an empty file.
                     self.host.create_file(&target, false).is_ok()
-                } else {
+                } else if src_mode == CopyMode::Binary && dst_mode == CopyMode::Binary {
                     self.host.copy_file(f, &target).is_ok()
+                } else {
+                    let mut data = read_as(self.host.read_file(f).unwrap_or_default(), src_mode);
+                    finish_as(&mut data, dst_mode);
+                    self.host.create_file(&target, false).and_then(|mut out| out.write_all(&data)).is_ok()
                 };
                 if done {
                     copied += 1;
@@ -1286,6 +1300,76 @@ fn is_url(s: &str) -> bool {
 
 use std::io::Write as _;
 
+/// How COPY treats a file: as text ending at the first Ctrl+Z, or as bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CopyMode {
+    Ascii,
+    Binary,
+}
+
+/// A file named on COPY's command line, with the mode a `/A` or `/B` gave it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CopyOperand {
+    path: String,
+    mode: Option<CopyMode>,
+}
+
+/// COPY's operands in groups: each group is one argument, its parts joined by `+`. `/A` and `/B`
+/// apply to the file they follow and every later one, or before any file to all of them, as
+/// recorded from cmd.exe. `None` for an empty command line.
+fn copy_operands(rest: &str) -> Option<Vec<Vec<CopyOperand>>> {
+    let mut groups: Vec<Vec<CopyOperand>> = Vec::new();
+    let mut current = None;
+    let mut joining = false;
+    for word in split_batch_args(rest) {
+        if let Some(switch) = word.strip_prefix('/') {
+            let mode = match switch.to_ascii_uppercase().as_str() {
+                "A" => CopyMode::Ascii,
+                "B" => CopyMode::Binary,
+                _ => continue,
+            };
+            current = Some(mode);
+            if let Some(last) = groups.last_mut().and_then(|g| g.last_mut()) {
+                last.mode = Some(mode);
+            }
+            continue;
+        }
+        let parts: Vec<&str> = word.split('+').collect();
+        let leading_plus = word.starts_with('+');
+        for (k, part) in parts.iter().enumerate() {
+            let path = strip_quotes(part).into_owned();
+            if path.is_empty() {
+                continue;
+            }
+            let operand = CopyOperand { path, mode: current };
+            let join = (k > 0) || (k == 0 && (joining || leading_plus));
+            match groups.last_mut() {
+                Some(g) if join => g.push(operand),
+                _ => groups.push(vec![operand]),
+            }
+        }
+        joining = word.ends_with('+');
+    }
+    (!groups.is_empty()).then_some(groups)
+}
+
+/// A source's bytes as its mode reads them: ASCII stops at the first Ctrl+Z.
+fn read_as(mut bytes: Vec<u8>, mode: CopyMode) -> Vec<u8> {
+    if mode == CopyMode::Ascii
+        && let Some(end) = bytes.iter().position(|&b| b == 0x1a)
+    {
+        bytes.truncate(end);
+    }
+    bytes
+}
+
+/// An ASCII destination ends with one Ctrl+Z.
+fn finish_as(bytes: &mut Vec<u8>, mode: CopyMode) {
+    if mode == CopyMode::Ascii {
+        bytes.push(0x1a);
+    }
+}
+
 /// The body of a SET assignment: in `"name=value"rest` only what lies between the first and the
 /// last quote counts.
 fn unquote_assignment(r: &str) -> &str {
@@ -1356,6 +1440,22 @@ mod tests {
         assert_eq!(unquote_assignment("\"y=q\"rest"), "y=q");
         assert_eq!(unquote_assignment("\"a=\"b\" c"), "a=\"b");
         assert_eq!(unquote_assignment("x=1"), "x=1");
+    }
+
+    #[test]
+    fn copy_modes_follow_the_file_they_come_after() {
+        let ops = copy_operands("a.bin /a o6.bin").unwrap();
+        assert_eq!(ops[0][0].mode, Some(CopyMode::Ascii));
+        assert_eq!(ops[1][0].mode, Some(CopyMode::Ascii));
+        let ops = copy_operands("/a a.bin o7.bin /b").unwrap();
+        assert_eq!((ops[0][0].mode, ops[1][0].mode), (Some(CopyMode::Ascii), Some(CopyMode::Binary)));
+        let ops = copy_operands("/b a.bin+c.bin o9.bin /a").unwrap();
+        assert_eq!(ops[0].iter().map(|o| o.mode).collect::<Vec<_>>(), vec![Some(CopyMode::Binary); 2]);
+        assert_eq!(ops[1][0].mode, Some(CopyMode::Ascii));
+        let ops = copy_operands("a + b c").unwrap();
+        assert_eq!(ops.len(), 2);
+        assert_eq!(ops[0].len(), 2);
+        assert_eq!(copy_operands("/a a /b c d").unwrap().len(), 3);
     }
 
     #[test]
