@@ -475,10 +475,43 @@ fn sort<H: Host>(me: &mut Interpreter<H>, rest: &str, io: &Io) -> Flow {
 /// `MORE [files]`: passes the text through (no paging when not interactive).
 fn more<H: Host>(me: &mut Interpreter<H>, rest: &str, io: &Io) -> Flow {
     let files: Vec<String> = split_program_args(rest).into_iter().filter(|a| !a.starts_with('/')).collect();
+    let mut pager = match (&io.stdout, me.host.is_interactive(), me.host.console_size()) {
+        (crate::host::Sink::Console, true, Some((columns, rows))) => Some(Pager::new(columns, rows)),
+        _ => None,
+    };
     match inputs(me, &files, io) {
         Ok(sources) => {
-            for mut input in sources {
+            'files: for mut input in sources {
                 while let Some(line) = input.next(me, io) {
+                    let Some(p) = pager.as_mut() else {
+                        me.outln(io, &line);
+                        continue;
+                    };
+                    if p.skip > 0 {
+                        p.skip -= 1;
+                        p.line += 1;
+                        continue;
+                    }
+                    let rows = p.rows_of(&line);
+                    if p.used > 0 && p.used + rows > p.budget {
+                        match ask_more(me, io, p) {
+                            Answer::Go => {}
+                            Answer::NextFile => continue 'files,
+                            Answer::Quit => break 'files,
+                            Answer::Free => pager = None,
+                        }
+                        if let Some(p) = pager.as_mut()
+                            && p.skip > 0
+                        {
+                            p.skip -= 1;
+                            p.line += 1;
+                            continue;
+                        }
+                    }
+                    if let Some(p) = pager.as_mut() {
+                        p.used += rows;
+                        p.line += 1;
+                    }
                     me.outln(io, &line);
                 }
             }
@@ -487,6 +520,112 @@ fn more<H: Host>(me: &mut Interpreter<H>, rest: &str, io: &Io) -> Flow {
         Err(f) => {
             me.errln(io, &format!("Cannot access file {}", me.abs(&f)));
             done(me, 1)
+        }
+    }
+}
+
+/// Where MORE stands on the console: what the screen holds since the last prompt.
+struct Pager {
+    width: usize,
+    /// Rows a screenful holds: the console height less the prompt's row.
+    page: usize,
+    /// Rows allowed before the next prompt.
+    budget: usize,
+    used: usize,
+    /// Lines to drop before output goes on (`S n`).
+    skip: usize,
+    /// Lines read so far (`=`).
+    line: usize,
+}
+
+impl Pager {
+    fn new(columns: u16, rows: u16) -> Self {
+        let page = usize::from(rows).saturating_sub(1).max(1);
+        Self { width: usize::from(columns).max(1), page, budget: page, used: 0, skip: 0, line: 0 }
+    }
+
+    /// The console rows a line takes: a line longer than the width wraps onto several.
+    fn rows_of(&self, line: &str) -> usize {
+        line.chars().count().div_ceil(self.width).max(1)
+    }
+}
+
+enum Answer {
+    Go,
+    NextFile,
+    Quit,
+    /// The console has no more keys: the rest goes out unpaged.
+    Free,
+}
+
+/// Shows the prompt, waits for a key and erases the prompt again.
+fn ask_more<H: Host>(me: &mut Interpreter<H>, io: &Io, p: &mut Pager) -> Answer {
+    use crate::host::Key;
+    let mut prompt = "-- More --".to_string();
+    loop {
+        me.out(io, &prompt);
+        let key = me.host.console_read_key(None);
+        let erase = format!("\r{}\r", " ".repeat(prompt.chars().count()));
+        let key = match key {
+            Key::Pressed(c) => c,
+            Key::TimedOut => continue,
+            Key::End => {
+                me.out(io, &erase);
+                return Answer::Free;
+            }
+        };
+        match key.to_ascii_uppercase() {
+            ' ' => {
+                me.out(io, &erase);
+                (p.used, p.budget) = (0, p.page);
+                return Answer::Go;
+            }
+            '\r' | '\n' => {
+                me.out(io, &erase);
+                (p.used, p.budget) = (0, 1);
+                return Answer::Go;
+            }
+            'Q' => {
+                me.out(io, &erase);
+                return Answer::Quit;
+            }
+            'F' => {
+                me.out(io, &erase);
+                (p.used, p.budget) = (0, p.page);
+                return Answer::NextFile;
+            }
+            '=' => {
+                me.out(io, &erase);
+                prompt = format!("-- More [Line: {}] --", p.line);
+            }
+            'P' | 'S' => {
+                me.out(io, &erase);
+                me.out(io, "Lines: ");
+                let n = read_number(me, io);
+                me.out(io, &format!("\r{}\r", " ".repeat("Lines: ".len() + n.to_string().len())));
+                if key.eq_ignore_ascii_case(&'P') {
+                    (p.used, p.budget) = (0, n.max(1));
+                } else {
+                    (p.used, p.budget, p.skip) = (0, p.page, n);
+                }
+                return Answer::Go;
+            }
+            _ => me.out(io, &erase),
+        }
+    }
+}
+
+/// Digits typed at MORE's `Lines:` prompt, up to Enter.
+fn read_number<H: Host>(me: &mut Interpreter<H>, io: &Io) -> usize {
+    let mut n = 0usize;
+    loop {
+        match me.host.console_read_key(None) {
+            crate::host::Key::Pressed(c) if c.is_ascii_digit() => {
+                me.out(io, &c.to_string());
+                n = n.saturating_mul(10).saturating_add(c as usize - '0' as usize);
+            }
+            crate::host::Key::Pressed('\r' | '\n') | crate::host::Key::End => return n,
+            _ => {}
         }
     }
 }

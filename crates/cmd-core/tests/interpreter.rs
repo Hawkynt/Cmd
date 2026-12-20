@@ -37,6 +37,8 @@ struct World {
     interrupt_calls: usize,
     /// The console is a terminal (TIMEOUT refuses anything else).
     interactive: bool,
+    /// The console's (columns, rows) when it is a terminal.
+    console: Option<(u16, u16)>,
 }
 
 #[derive(Clone, Default)]
@@ -95,6 +97,9 @@ impl Host for FakeHost {
     fn console_write(&mut self, err: bool, data: &[u8]) {
         let mut w = self.0.borrow_mut();
         if err { w.stderr.extend_from_slice(data) } else { w.stdout.extend_from_slice(data) }
+    }
+    fn console_size(&self) -> Option<(u16, u16)> {
+        self.0.borrow().console
     }
     fn is_interactive(&self) -> bool {
         self.0.borrow().interactive
@@ -755,4 +760,78 @@ fn timeout_refuses_redirected_input() {
         assert_eq!(i.run_line(line), 1, "{line}");
         assert_eq!(host.stderr(), "ERROR: Input redirection is not supported, exiting the process immediately.\n");
     }
+}
+
+// ------------------------------------------------------------------ MORE (spec §6)
+
+/// A console 20 columns by 5 rows and `C:\\work\\in.txt` with the lines "l1" … "l12".
+fn paged(keys: &str) -> FakeHost {
+    let host = terminal(keys.chars().map(Key::Pressed).collect());
+    let text: String = (1..=12).map(|n| format!("l{n}\r\n")).collect();
+    host.0.borrow_mut().console = Some((20, 5));
+    host.file("C:\\work\\in.txt", &text);
+    host
+}
+
+const PROMPT: &str = "-- More --";
+const ERASE: &str = "\r          \r";
+
+fn lines(range: std::ops::RangeInclusive<u32>) -> String {
+    range.map(|n| format!("l{n}\n")).collect()
+}
+
+#[test]
+fn more_space_shows_the_next_page() {
+    let host = paged("  ");
+    interpreter(&host, Options::default()).run_line("more in.txt");
+    let page = format!("{PROMPT}{ERASE}");
+    assert_eq!(host.stdout(), format!("{}{page}{}{page}{}", lines(1..=4), lines(5..=8), lines(9..=12)));
+}
+
+#[test]
+fn more_enter_shows_one_more_line() {
+    let host = paged("\r ");
+    interpreter(&host, Options::default()).run_line("more in.txt");
+    let page = format!("{PROMPT}{ERASE}");
+    assert_eq!(host.stdout(), format!("{}{page}l5\n{page}{}", lines(1..=4), lines(6..=9)) + PROMPT + &rest_after_end());
+}
+
+/// When the console has no more keys, MORE erases its prompt and lets the rest through.
+fn rest_after_end() -> String {
+    format!("{ERASE}{}", lines(10..=12))
+}
+
+#[test]
+fn more_q_ends() {
+    let host = paged("q");
+    let code = interpreter(&host, Options::default()).run_line("more in.txt");
+    assert_eq!(code, 0);
+    assert_eq!(host.stdout(), format!("{}{PROMPT}{ERASE}", lines(1..=4)));
+}
+
+#[test]
+fn more_counts_long_lines_as_several_rows() {
+    let host = paged("q");
+    let long = "x".repeat(45);
+    host.file("C:\\work\\in.txt", &format!("a\r\n{long}\r\nb\r\nc\r\n"));
+    interpreter(&host, Options::default()).run_line("more in.txt");
+    assert_eq!(host.stdout(), format!("a\n{long}\n{PROMPT}{ERASE}"));
+}
+
+#[test]
+fn more_skips_and_shows_n_lines() {
+    let host = paged("s2\rp2\r");
+    interpreter(&host, Options::default()).run_line("more in.txt");
+    let s = format!("{PROMPT}{ERASE}Lines: 2\r        \r");
+    // S 2 drops l5 and l6, the page goes on to l10; P 2 shows the last two lines.
+    assert_eq!(host.stdout(), format!("{}{s}{}{s}{}", lines(1..=4), lines(7..=10), lines(11..=12)));
+}
+
+#[test]
+fn more_does_not_page_into_a_file() {
+    let host = paged("");
+    interpreter(&host, Options::default()).run_line("more < in.txt > out.txt");
+    let out = host.read_file("C:\\work\\out.txt").unwrap();
+    assert_eq!(String::from_utf8(out).unwrap().replace("\r\n", "\n"), lines(1..=12));
+    assert!(!host.stdout().contains(PROMPT));
 }
