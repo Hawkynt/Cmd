@@ -219,7 +219,8 @@ fn info(path: &Path, meta: &fs::Metadata) -> FileInfo {
     let (hidden, system, archive) = crate::dosattrib::read(path, meta.is_dir());
     FileInfo {
         is_dir: meta.is_dir(),
-        size: meta.len(),
+        // A folder has no size on Windows; Unix file systems report their own (ext4: 4096).
+        size: if meta.is_dir() { 0 } else { meta.len() },
         readonly: meta.permissions().readonly(),
         hidden: hidden && name != "." && name != "..",
         system,
@@ -1014,3 +1015,15 @@ where
 type PipeHandle = std::os::fd::OwnedFd;
 #[cfg(windows)]
 type PipeHandle = std::os::windows::io::OwnedHandle;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_folder_has_no_size() {
+        let here = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let meta = fs::metadata(here).expect("crate folder");
+        assert_eq!(info(here, &meta).size, 0);
+    }
+}
