@@ -12,14 +12,24 @@ pub fn render(node: &Node) -> String {
         Node::Rem(text) => with_blank(text, ""),
         Node::Simple(s) => with_blank(&s.text, &redirs(&s.redirs)),
         Node::Block { body, redirs: r } => {
-            let inner: Vec<String> = body.iter().map(render).collect();
-            format!("({}){} ", inner.join(""), redirs(r))
+            // The lines of a block are joined the way `&` joins commands, with a line break for
+            // the `&`. cmd.exe's `&` takes everything up to `)` as its right side, line breaks
+            // included, so the block is framed by line breaks only when its first line is not an
+            // `&` chain (recorded from cmd.exe).
+            let lines: Vec<&Node> = body.iter().filter(|n| !matches!(n, Node::Empty)).collect();
+            let inner: Vec<String> = lines.iter().map(|n| render(n)).collect();
+            match lines.first() {
+                Some(first) if lines.len() > 1 && !matches!(first, Node::Seq(..)) => {
+                    format!("(\n{}\n){} ", inner.join(" \n "), redirs(r))
+                }
+                _ => format!("({}){} ", inner.join(" \n "), redirs(r)),
+            }
         }
         Node::If(i) => {
             let mut out = if_head(i);
             out.push_str(&render(&i.then));
             if let Some(other) = &i.otherwise {
-                out.push_str("else ");
+                out.push_str(" else ");
                 out.push_str(&render(other));
             }
             out
@@ -150,6 +160,30 @@ mod tests {
         assert_eq!(shown("echo a & echo b"), "echo a   & echo b ");
         assert_eq!(shown("echo redirect>nul"), "echo redirect 1>nul ");
         assert_eq!(shown("for %a in (1 2) do echo %a"), "for %a in (1 2) do echo %a ");
+    }
+
+    #[test]
+    fn redirections_and_else_are_rendered_as_recorded_from_cmd_exe() {
+        assert_eq!(shown("echo x 2>&1 >nul"), "echo x  2>&1 1>nul ");
+        assert_eq!(shown("echo y>f2.txt 2>nul"), "echo y 1>f2.txt 2>nul ");
+        assert_eq!(shown("echo s>nul & echo t"), "echo s  1>nul  & echo t ");
+        // The echo itself drops the leading blank.
+        assert_eq!(shown(">f1.txt echo x").trim_start(), "echo x 1>f1.txt ");
+        assert_eq!(shown("(echo r) >nul"), "(echo r ) 1>nul ");
+        assert_eq!(shown("if 1==1 (echo a) else (echo b)"), "if 1 == 1 (echo a )  else (echo b ) ");
+    }
+
+    #[test]
+    fn a_block_over_several_lines_is_rendered_line_by_line() {
+        use crate::ast::Simple;
+        let cmd = |t: &str| Node::Simple(Simple { text: t.into(), redirs: vec![], quiet: false });
+        let block = |body: Vec<Node>| render(&Node::Block { body, redirs: vec![] });
+        assert_eq!(
+            block(vec![cmd("echo one"), cmd("echo two"), cmd("echo three")]),
+            "(\necho one  \n echo two  \n echo three \n) "
+        );
+        let chain = Node::Seq(Box::new(cmd("echo a ")), Box::new(cmd("echo b")));
+        assert_eq!(block(vec![chain, cmd("echo c")]), "(echo a   & echo b  \n echo c ) ");
     }
 
     #[test]

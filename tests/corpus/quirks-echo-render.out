@@ -1,0 +1,46 @@
+
+>echo a   & echo b 
+a 
+b
+
+>echo a   && echo b 
+a 
+b
+
+>echo a   || echo b 
+a 
+
+>echo a   | find "a" 
+a 
+
+>echo x 1>f1.txt 
+
+>echo x  2>&1 1>nul 
+
+>echo y 1>f2.txt 2>nul 
+
+>if 1 == 1 (echo a )  else (echo b ) 
+a
+
+>if 1 == 1 (
+echo multi  
+ echo line 
+) 
+multi
+line
+
+>for %i in (a b) do echo %i 
+
+>echo a 
+a
+
+>echo b 
+b
+
+>for %i in (a) do (echo body %i ) 
+
+>(echo body a ) 
+body a
+
+>set /a n=1+1 
+done

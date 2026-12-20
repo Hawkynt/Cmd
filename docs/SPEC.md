@@ -45,6 +45,7 @@ changes beyond that is taken from COMMAND.COM's own source (MS-DOS 4.0, MIT, see
 | **frame** | One running batch context: script, position, parameters, SETLOCAL base. `CALL` pushes one. |
 | **parameter** | `%0`–`%9`, `%*`; shifted by `SHIFT`. |
 | **FOR variable** | `%%X` in a batch file, `%X` on the command line; one letter, case-sensitive. |
+| **rendering** | The text cmd prints for a parse tree under ECHO ON (§3 phase 3). |
 | **OEM code page** | The single-byte page (437 or 850) a line that is not UTF-8 is read in and text for files and pipes is written in (§3 phase 0). |
 | **inherited FOR variable** | A FOR variable of a calling frame, visible inside the FOR bodies of the called frame (§5.1). |
 | **ERRORLEVEL** | The status variable commands set; `IF ERRORLEVEL n` means "≥ n". |
@@ -134,11 +135,32 @@ The context-sensitive rules, all checked by the corpus:
 - An open block at the end of the line makes the reader append the next physical line.
 - A syntax error ends all batch processing (every frame), as cmd does.
 
-### Phase 3 — echo ✅ ⚠️
+### Phase 3 — echo ✅
 
 With ECHO ON, a logical line not starting with `@` is printed after a blank line and the rendered
-prompt. ⚠️ cmd re-renders the parsed tree (e.g. doubled spaces around `&`); this prints the
-expanded line as read.
+prompt, **as cmd re-renders its parse tree** (*rendering*). Every command is followed by a blank
+(a bare word such as `echo` is not); redirections move behind the command with their handle made
+explicit; the blanks between two redirections are dropped, a blank before an argument is kept
+(`echo 2>f x` prints ` x`); IF comparisons get blanks around the operator; the lines of a block
+are joined like `&` with a line break in place of the `&`, framed by line breaks unless its first
+line is an `&` chain (cmd's `&` takes the rest of the block as its right side). Recorded from
+cmd.exe with `PROMPT $G` (tests/corpus/quirks-echo-on, quirks-echo-render, quirks-echo-blocks):
+
+| Source | Shown |
+| --- | --- |
+| `echo a & echo b` | `echo a   & echo b ` |
+| `echo a && echo b`, `\|\|`, `\|` | `echo a   && echo b `, likewise |
+| `>f1.txt echo x` | `echo x 1>f1.txt ` |
+| `echo x 2>&1 >nul` | `echo x  2>&1 1>nul ` |
+| `echo y>f2.txt 2>nul` | `echo y 1>f2.txt 2>nul ` |
+| `echo s>nul & echo t` | `echo s  1>nul  & echo t ` |
+| `(echo r) >nul` | `(echo r ) 1>nul ` |
+| `if 1==1 (echo a) else (echo b)` | `if 1 == 1 (echo a )  else (echo b ) ` |
+| `(` / `echo one` / `echo two` / `)` | `(` / `echo one  ` / ` echo two ` / `) ` |
+| `(` / `echo a & echo b` / `echo c` / `)` | `(echo a   & echo b  ` / ` echo c ) ` |
+| `for %%i in (a b) do echo %%i` | `for %i in (a b) do echo %i `, then `echo a `, `echo b ` |
+
+COMMAND echoes the line as read.
 
 ### Phase 4 — FOR variable substitution ✅
 
