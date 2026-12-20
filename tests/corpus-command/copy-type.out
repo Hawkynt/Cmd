@@ -1,0 +1,36 @@
+[wildcard]
+SUB\A.TXT
+SUB\B.TXT
+        2 file(s) copied
+[folder-to-new-file]
+SUB\A.TXT
+SUB\B.TXT
+        1 file(s) copied
+a
+b
+[single]
+        1 file(s) copied
+[no-destination]
+        1 file(s) copied
+[join-without-destination]
+A.TXT
+SUB\B.TXT
+        1 file(s) copied
+a
+b
+[join-missing-part]
+SUB\A.TXT
+        1 file(s) copied
+[join-all-missing]
+        0 file(s) copied
+[missing]
+        0 file(s) copied
+        0 file(s) copied
+[onto-itself]
+        0 file(s) copied
+[path-not-found]
+[syntax]
+[type]
+a
+[errorlevel]
+still 1
