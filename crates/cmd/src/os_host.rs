@@ -73,6 +73,9 @@ pub struct OsHost {
     next_child: ChildId,
     /// The medium `FORMAT` is working on.
     formatting: Option<crate::formatting::Target>,
+    /// The system pings `PING` runs.
+    #[cfg(unix)]
+    pings: crate::ping::Pings,
     /// The interactive prompt's line editor and history.
     #[cfg(unix)]
     editor: crate::lineedit::Editor,
@@ -87,6 +90,8 @@ impl OsHost {
             children: HashMap::new(),
             next_child: 1,
             formatting: None,
+            #[cfg(unix)]
+            pings: Default::default(),
             #[cfg(unix)]
             editor: Default::default(),
         }
@@ -457,6 +462,28 @@ impl Host for OsHost {
         crate::sysinfo::connections()
     }
 
+    fn routes(&self) -> Vec<Route> {
+        crate::sysinfo::routes()
+    }
+
+    #[cfg(unix)]
+    fn network_action(&mut self, action: &NetworkAction) -> io::Result<()> {
+        crate::netaction::perform(action)
+    }
+
+    #[cfg(unix)]
+    fn dns_cache(&self) -> Option<Vec<CachedRecord>> {
+        crate::netaction::dns_cache()
+    }
+
+    fn interface_counters(&self) -> Vec<InterfaceCounters> {
+        crate::sysinfo::interface_counters()
+    }
+
+    fn protocol_counters(&self) -> Vec<(String, i64)> {
+        crate::sysinfo::protocol_counters()
+    }
+
     fn udp_exchange(&mut self, server: std::net::SocketAddr, request: &[u8], timeout_ms: u64) -> io::Result<Vec<u8>> {
         let local = if server.is_ipv6() {
             std::net::SocketAddr::from((std::net::Ipv6Addr::UNSPECIFIED, 0))
@@ -474,6 +501,21 @@ impl Host for OsHost {
                 return Ok(buffer);
             }
         }
+    }
+
+    #[cfg(unix)]
+    fn ping_start(&mut self, request: &PingRequest) -> io::Result<PingId> {
+        self.pings.start(request)
+    }
+
+    #[cfg(unix)]
+    fn ping_next(&mut self, ping: PingId) -> Option<PingEvent> {
+        self.pings.next(ping)
+    }
+
+    #[cfg(unix)]
+    fn ping_stop(&mut self, ping: PingId) {
+        self.pings.stop(ping)
     }
 
     #[cfg(unix)]
