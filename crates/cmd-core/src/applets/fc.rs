@@ -204,7 +204,9 @@ pub fn fc<H: Host>(me: &mut Interpreter<H>, rest: &str, io: &Io) -> Flow {
     // the second in upper case (recorded; Wine keeps both as typed). The header comes before a
     // file that cannot be opened is reported.
     let full1 = me.resolve_for_reading(name1);
-    let on_disk = me.host.canonicalize(&full1).map(|p| winpath::file_name(&p).to_string());
+    // The folder's listing has the spelling: canonicalizing keeps the case typed on a
+    // case-insensitive file system (macOS).
+    let on_disk = me.matching(&winpath::parent(&full1), winpath::file_name(&full1), Some(false)).into_iter().next();
     let typed_name = winpath::file_name(name1);
     let name1 = match on_disk {
         Some(disk) if disk.eq_ignore_ascii_case(typed_name) => {
