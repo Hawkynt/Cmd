@@ -219,13 +219,19 @@ fn info(path: &Path, meta: &fs::Metadata) -> FileInfo {
     let (hidden, system, archive) = crate::dosattrib::read(path, meta.is_dir());
     FileInfo {
         is_dir: meta.is_dir(),
-        size: meta.len(),
+        // A folder has no size on Windows; Unix file systems report their own (ext4: 4096).
+        size: if meta.is_dir() { 0 } else { meta.len() },
         readonly: meta.permissions().readonly(),
         hidden: hidden && name != "." && name != "..",
         system,
         archive,
         executable,
         modified: meta.modified().ok().map(|m| local_time(m.into())),
+        modified_nanos: meta
+            .modified()
+            .ok()
+            .and_then(|m| m.duration_since(UNIX_EPOCH).ok())
+            .map_or(0, |d| d.subsec_nanos()),
     }
 }
 
@@ -424,6 +430,29 @@ impl Host for OsHost {
 
     fn now(&self) -> LocalTime {
         local_time(Local::now())
+    }
+
+    fn set_clock(&mut self, t: LocalTime) -> io::Result<()> {
+        use chrono::TimeZone;
+        let when = Local
+            .with_ymd_and_hms(t.year, t.month, t.day, t.hour, t.minute, t.second)
+            .earliest()
+            .ok_or(io::ErrorKind::InvalidInput)?;
+        #[cfg(unix)]
+        {
+            let spec =
+                libc::timespec { tv_sec: when.timestamp() as libc::time_t, tv_nsec: (t.centisecond * 10_000_000) as _ };
+            // SAFETY: clock_settime reads a timespec the call owns.
+            if unsafe { libc::clock_settime(libc::CLOCK_REALTIME, &spec) } != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = when;
+            Err(io::ErrorKind::PermissionDenied.into())
+        }
     }
 
     fn random(&mut self) -> u32 {
@@ -986,3 +1015,15 @@ where
 type PipeHandle = std::os::fd::OwnedFd;
 #[cfg(windows)]
 type PipeHandle = std::os::windows::io::OwnedHandle;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_folder_has_no_size() {
+        let here = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let meta = fs::metadata(here).expect("crate folder");
+        assert_eq!(info(here, &meta).size, 0);
+    }
+}

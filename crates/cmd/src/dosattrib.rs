@@ -1,8 +1,9 @@
 //! DOS attributes on Unix, where Wine and Samba keep them: the `user.DOSATTRIB` extended attribute,
 //! as Wine writes it - `0x` and the attribute bits in hex (hidden 0x2, system 0x4, archive 0x20).
 //! Read-only is the write permission. Without the attribute a file is archive and nothing else, a
-//! directory nothing, and a name starting with a dot is hidden. Linux and macOS; elsewhere attributes
-//! are derived and cannot be set beyond read-only.
+//! directory nothing, and a name starting with a dot is hidden. Linux and macOS; Windows has the
+//! real attributes (the same bits), and elsewhere attributes are derived and cannot be set beyond
+//! read-only.
 
 use std::io;
 use std::path::Path;
@@ -12,6 +13,8 @@ use cmd_core::host::Attributes;
 const HIDDEN: u32 = 0x2;
 const SYSTEM: u32 = 0x4;
 const ARCHIVE: u32 = 0x20;
+#[cfg(windows)]
+const READONLY: u32 = 0x1;
 // Unused where no extended attributes are kept (Windows has real attributes, the BSDs differ).
 #[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
 const NAME: &str = "user.DOSATTRIB";
@@ -43,6 +46,15 @@ pub fn read(path: &Path, is_dir: bool) -> (bool, bool, bool) {
 }
 
 /// Sets all four attributes.
+#[cfg(windows)]
+pub fn write(path: &Path, attributes: &Attributes) -> io::Result<()> {
+    // One call for all four: std's set_permissions would put back the attributes it read before.
+    let bits = parse(format(attributes).as_bytes()).unwrap_or(0) | (attributes.readonly as u32 * READONLY);
+    set_attributes(path, bits)
+}
+
+/// Sets all four attributes.
+#[cfg(not(windows))]
 pub fn write(path: &Path, attributes: &Attributes) -> io::Result<()> {
     let meta = std::fs::metadata(path)?;
     let mut permissions = meta.permissions();
@@ -53,8 +65,6 @@ pub fn write(path: &Path, attributes: &Attributes) -> io::Result<()> {
         // Read-only takes every write bit; clearing it gives the owner's back.
         permissions.set_mode(if attributes.readonly { mode & !0o222 } else { mode | 0o200 });
     }
-    #[cfg(not(unix))]
-    permissions.set_readonly(attributes.readonly);
     // Linux writes `user.*` attributes only on a writable file: the extended attribute goes on
     // before the file turns read-only, and after it stops being so.
     if attributes.readonly {
@@ -81,7 +91,29 @@ fn get(path: &Path) -> Option<Vec<u8>> {
     (len > 0).then(|| buf[..len as usize].to_vec())
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(windows)]
+fn get(path: &Path) -> Option<Vec<u8>> {
+    use std::os::windows::fs::MetadataExt;
+    let bits = std::fs::metadata(path).ok()?.file_attributes() & (HIDDEN | SYSTEM | ARCHIVE);
+    Some(format!("0x{bits:x}").into_bytes())
+}
+
+/// The file's attributes become `bits` (`FILE_ATTRIBUTE_*`; none is `FILE_ATTRIBUTE_NORMAL`).
+#[cfg(windows)]
+fn set_attributes(path: &Path, bits: u32) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    const NORMAL: u32 = 0x80;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn SetFileAttributesW(name: *const u16, attributes: u32) -> i32;
+    }
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    // SAFETY: a NUL-terminated wide path that outlives the call.
+    let ok = unsafe { SetFileAttributesW(wide.as_ptr(), if bits == 0 { NORMAL } else { bits }) };
+    if ok != 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 fn get(_path: &Path) -> Option<Vec<u8>> {
     None
 }
@@ -100,7 +132,7 @@ fn set(path: &Path, value: &str) -> io::Result<()> {
     if rc == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 fn set(_path: &Path, value: &str) -> io::Result<()> {
     // Only read-only can be kept here; the other bits are ignored unless something is asked of them.
     if parse(value.as_bytes()).unwrap_or(0) & (HIDDEN | SYSTEM) != 0 {

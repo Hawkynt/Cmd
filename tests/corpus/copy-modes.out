@@ -1,0 +1,48 @@
+--single
+        1 file(s) copied.
+size 5
+--concat
+a.bin
+c.bin
+        1 file(s) copied.
+size 4
+--concat-b
+a.bin
+c.bin
+        1 file(s) copied.
+size 6
+--a-src
+        1 file(s) copied.
+size 3
+--a-then-b
+The syntax of the command is incorrect.
+size 
+--src-a
+        1 file(s) copied.
+size 3
+--dst-b
+        1 file(s) copied.
+size 2
+--a-concat
+a.bin
+c.bin
+        1 file(s) copied.
+size 4
+--b-concat-dst-a
+a.bin
+c.bin
+        1 file(s) copied.
+size 7
+--concat-wild
+a.bin
+c.bin
+o1.bin
+o2.bin
+o3.bin
+o4.bin
+o6.bin
+o7.bin
+o8.bin
+o9.bin
+        1 file(s) copied.
+size 22

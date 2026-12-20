@@ -1,0 +1,27 @@
+[Status for device CON]
+[----------------------]
+[    Lines]
+[    Columns]
+[    Keyboard rate]
+[    Keyboard delay]
+[    Code page]
+    Code page:      65001
+Active code page: 65001
+Comparing files a.txt and SUB\B.TXT
+***** a.txt
+a
+***** SUB\B.TXT
+b
+*****
+
+el=1
+Comparing files a.txt and SUB\B.TXT
+***** a.txt
+a
+***** SUB\B.TXT
+b
+*****
+
+el=1
+Comparing files a.txt and SUB\NONE.TXT
+el=2

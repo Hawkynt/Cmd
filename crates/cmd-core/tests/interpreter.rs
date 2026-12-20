@@ -48,6 +48,11 @@ struct World {
     started: Vec<(String, Option<String>)>,
     /// The saved registry, as `.reg` text.
     registry: Option<String>,
+    /// The clock may be set, and the times it was set to.
+    may_set_clock: bool,
+    clock_set: Vec<LocalTime>,
+    /// What `volume` reports for every drive.
+    volume: Option<VolumeInfo>,
     /// Programs fail to start with this (`Other` as an OS error).
     spawn_error: Option<io::ErrorKind>,
     /// What the host's ping reports, and the requests it was given.
@@ -261,6 +266,17 @@ impl Host for FakeHost {
             .into_iter()
             .map(|letter| DriveInfo { letter, kind: DriveKind::Fixed, state: DriveState::Ready })
             .collect()
+    }
+    fn set_clock(&mut self, time: LocalTime) -> io::Result<()> {
+        let mut w = self.0.borrow_mut();
+        if !w.may_set_clock {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        w.clock_set.push(time);
+        Ok(())
+    }
+    fn volume(&mut self, _drive: char) -> Option<VolumeInfo> {
+        self.0.borrow().volume.clone()
     }
     fn registry_load(&self) -> Option<String> {
         self.0.borrow().registry.clone()
@@ -1442,4 +1458,217 @@ fn spawn_failures_speak_cmd_exe() {
         assert_eq!(i.run_line("bad.exe"), code);
         assert_eq!(host.stderr(), message);
     }
+}
+
+// ------------------------------------------------------------------ DEL /P (spec §6)
+
+#[test]
+fn del_p_asks_for_each_file() {
+    for (answer, kept) in [("n", true), ("y", false)] {
+        let host = given();
+        host.file("C:\\work\\a.txt", "x");
+        interpreter(&host, Options::default()).run_line(&format!("echo {answer}| del /p a.txt"));
+        assert_eq!(host.stdout(), format!("C:\\work\\a.txt, Delete (Y/N)? {answer}\n"));
+        assert_eq!(host.metadata("C:\\work\\a.txt").is_some(), kept, "{answer}");
+    }
+}
+
+// ------------------------------------------------------------------ DIR (spec §6)
+
+/// `C:\\work\\pdir` with a.log (10 bytes), b.txt (30), c.txt (20) and the folder zdir, on a
+/// volume with 1,234,567 bytes free.
+fn listing() -> FakeHost {
+    let host = given();
+    host.dir("C:\\work\\pdir").dir("C:\\work\\pdir\\zdir");
+    host.file("C:\\work\\pdir\\a.log", &"x".repeat(10));
+    host.file("C:\\work\\pdir\\b.txt", &"x".repeat(30));
+    host.file("C:\\work\\pdir\\c.txt", &"x".repeat(20));
+    host.0.borrow_mut().volume =
+        Some(VolumeInfo { label: Some("Temp".into()), serial: 0xC4A4_A989, free: 1_234_567, ..Default::default() });
+    host
+}
+
+#[test]
+fn dir_w_lays_names_out_in_columns_and_ends_with_free_space() {
+    let host = listing();
+    let mut i = interpreter(&host, Options::default());
+    i.run_line("cd pdir");
+    i.run_line("dir /w");
+    assert_eq!(
+        host.stdout(),
+        " Volume in drive C is Temp\n Volume Serial Number is C4A4-A989\n\n Directory of C:\\work\\pdir\n\n\
+         [.]     [..]    a.log   b.txt   c.txt   [zdir]  \n\
+         \x20              3 File(s)             60 bytes\n\
+         \x20              3 Dir(s)       1,234,567 bytes free\n"
+    );
+}
+
+#[test]
+fn dircmd_supplies_switches_and_o_keys_add_up() {
+    let host = listing();
+    let mut i = interpreter(&host, Options::default());
+    i.run_line("cd pdir");
+    i.run_line("set DIRCMD=/b /o-n");
+    i.run_line("dir");
+    i.run_line("dir /-b /on /w");
+    let out = host.stdout();
+    assert!(out.starts_with("zdir\nc.txt\nb.txt\na.log\n"), "{out}");
+    assert!(out.contains("[zdir]  c.txt   b.txt   a.log   [..]    [.]     \n"), "{out}");
+}
+
+#[test]
+fn dir_o_breaks_ties_as_cmd_exe_does() {
+    let host = listing();
+    let mut i = interpreter(&host, Options::default());
+    i.run_line("dir /b /oe pdir");
+    assert_eq!(host.stdout(), "zdir\na.log\nc.txt\nb.txt\n");
+}
+
+#[test]
+fn dir_p_pauses_after_a_screenful_on_the_console() {
+    let host = listing();
+    host.0.borrow_mut().console = Some((80, 5));
+    host.0.borrow_mut().keys = vec![Key::Pressed(' '), Key::Pressed(' '), Key::Pressed(' ')];
+    let mut i = interpreter(&host, Options::default());
+    i.run_line("dir /b /p pdir");
+    assert_eq!(host.stdout(), "a.log\nb.txt\nc.txt\nzdir\n");
+    i.run_line("dir /p pdir >nul");
+    host.0.borrow_mut().stdout.clear();
+    i.run_line("dir /w /p pdir");
+    let out = host.stdout();
+    assert_eq!(out.matches("Press any key to continue . . . \n").count(), 1, "{out}");
+}
+
+// ------------------------------------------------------------------ DATE and TIME (spec §6)
+
+#[test]
+fn setting_the_clock_needs_the_privilege() {
+    let host = given();
+    let mut i = interpreter(&host, Options::default());
+    assert_eq!(i.run_line("date 12-24-2026"), 1);
+    assert_eq!(host.stderr(), "A required privilege is not held by the client.\n");
+    host.0.borrow_mut().may_set_clock = true;
+    assert_eq!(i.run_line("time 10:30"), 0);
+    assert_eq!(i.run_line("date 12/24/26"), 0);
+    let w = host.0.borrow();
+    assert_eq!((w.clock_set[0].hour, w.clock_set[0].minute, w.clock_set[0].second), (10, 30, 0));
+    assert_eq!((w.clock_set[1].year, w.clock_set[1].month, w.clock_set[1].day), (2026, 12, 24));
+}
+
+#[test]
+fn a_refused_date_is_asked_for_again() {
+    let host = given();
+    host.0.borrow_mut().may_set_clock = true;
+    let mut i = interpreter(&host, Options::default());
+    i.run_line("(echo 99-99-99& echo 01-02-2027)| date");
+    assert_eq!(
+        host.stdout(),
+        "The current date is: Sun 12/06/2026 \nEnter the new date: (mm-dd-yy) \n\
+         The system cannot accept the date entered.\nEnter the new date: (mm-dd-yy) \n"
+    );
+    assert_eq!(host.0.borrow().clock_set[0].month, 1);
+}
+
+#[test]
+fn one_date_format_setting_for_everything() {
+    let host = given();
+    let env = Environment::from_pairs([("CMD_DATE_FORMAT", "dd.MM.yyyy"), ("CMD_TIME_FORMAT", "HH:mm:ss")]);
+    let mut i = Interpreter::new(host.clone(), env, "C:\\work", Options { echo: false, ..Options::default() });
+    i.run_line("echo %DATE% %TIME%");
+    i.run_line("date /t");
+    i.run_line("echo.|date");
+    assert_eq!(
+        host.stdout(),
+        "06.12.2026 09:05:07\n06.12.2026 \nThe current date is: 06.12.2026 \nEnter the new date: (dd-mm-yy) \n"
+    );
+}
+
+#[test]
+fn command_uses_ms_dos_texts_for_date_and_time() {
+    let host = given();
+    let dos = Options { dialect: Dialect::Command, extensions: false, ..Options::default() };
+    let mut i = interpreter(&host, dos);
+    i.run_line("ECHO.|DATE");
+    i.run_line("ECHO.|TIME");
+    i.run_line("DATE 99-99-99 <NUL");
+    assert_eq!(
+        host.stdout(),
+        "Current date is Sun 12-06-2026\nEnter new date (mm-dd-yy): \n\
+         Current time is 9:05:07.42a\nEnter new time: \n\
+         Invalid date\nEnter new date (mm-dd-yy): "
+    );
+}
+
+fn append_world() -> (FakeHost, Interpreter<FakeHost>) {
+    let host = given();
+    host.dir("C:\\work\\sub").file("C:\\work\\sub\\DATA.TXT", "hello\n");
+    let dos = Options { dialect: Dialect::Command, extensions: false, ..Options::default() };
+    let i = interpreter(&host, dos);
+    (host, i)
+}
+
+#[test]
+fn append_lets_readers_find_data_files() {
+    let (host, mut i) = append_world();
+    i.run_line("APPEND SUB");
+    i.run_line("TYPE DATA.TXT");
+    i.run_line("FIND \"ell\" DATA.TXT");
+    i.run_line("SORT <DATA.TXT");
+    i.run_line("COPY DATA.TXT COPIED.TXT >NUL");
+    assert_eq!(host.stdout(), "hello\n\n---------- DATA.TXT\nhello\nhello\n");
+    assert!(host.0.borrow().files.contains_key("C:\\WORK\\COPIED.TXT"));
+}
+
+#[test]
+fn append_cleared_or_not_loaded_finds_nothing() {
+    let (host, mut i) = append_world();
+    i.run_line("TYPE DATA.TXT");
+    i.run_line("APPEND SUB");
+    i.run_line("APPEND ;");
+    i.run_line("TYPE DATA.TXT");
+    assert!(!host.stdout().contains("hello"), "{}", host.stdout());
+}
+
+#[test]
+fn append_never_redirects_writes() {
+    let (host, mut i) = append_world();
+    i.run_line("APPEND SUB");
+    i.run_line("ECHO x>DATA.TXT");
+    let w = host.0.borrow();
+    assert_eq!(w.files["C:\\WORK\\DATA.TXT"].1.as_deref(), Some(&b"x\n"[..]));
+    assert_eq!(w.files["C:\\WORK\\SUB\\DATA.TXT"].1.as_deref(), Some(&b"hello\n"[..]));
+}
+
+#[test]
+fn append_path_off_leaves_names_with_a_folder_alone() {
+    let (host, mut i) = append_world();
+    i.run_line("APPEND SUB /PATH:OFF");
+    i.run_line("TYPE X\\DATA.TXT");
+    i.run_line("APPEND /PATH:ON");
+    i.run_line("TYPE X\\DATA.TXT");
+    i.run_line("APPEND");
+    assert_eq!(host.stdout(), "hello\nAPPEND=SUB\n");
+}
+
+#[test]
+fn append_x_on_finds_programs_before_path() {
+    let (host, mut i) = append_world();
+    host.file("C:\\work\\sub\\HELLO.BAT", "@echo hi from sub\n");
+    host.file("C:\\tools\\HELLO.BAT", "@echo hi from tools\n");
+    i.run_line("APPEND SUB");
+    i.run_line("HELLO");
+    i.run_line("APPEND /X:ON");
+    i.run_line("HELLO");
+    assert_eq!(host.stdout(), "hi from tools\nhi from sub\n");
+}
+
+#[test]
+fn mode_con_reports_the_code_page_chcp_selected() {
+    let host = given();
+    let mut i = interpreter(&host, Options::default());
+    i.run_line("chcp 850 >nul");
+    i.run_line("mode con | find \"Code page\"");
+    i.run_line("chcp 65001 >nul");
+    i.run_line("mode con | find \"Code page\"");
+    assert_eq!(host.stdout(), "    Code page:      850\n    Code page:      65001\n");
 }

@@ -1,0 +1,12 @@
+--date
+The current date
+Enter the new
+--time
+The current time
+Enter the new
+--bad-date
+The system cannot accept the date entered.
+Enter the new date: (mm-dd-yy) el=1
+--bad-time
+The system cannot accept the time entered.
+Enter the new time: el=1

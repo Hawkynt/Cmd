@@ -123,6 +123,85 @@ impl<H: Host> Interpreter<H> {
         Some(flow)
     }
 
+    /// `DATE [/T | date]` and `TIME [/T | time]`: show the clock, ask for a new value, set it
+    /// (spec §6).
+    fn cmd_date_time(&mut self, rest: &str, io: &Io, date: bool) -> Flow {
+        let arg = rest.trim_matches(|c: char| is_delim(c));
+        let dos = self.dialect == Dialect::Command;
+        let now = self.host.now();
+        if !dos && arg.eq_ignore_ascii_case("/t") {
+            let shown = if date {
+                format!("{} ", self.date_string())
+            } else {
+                match self.env.get("CMD_TIME_FORMAT").filter(|f| !f.is_empty()) {
+                    Some(_) => crate::clock::format("HH:mm", &now),
+                    None => crate::clock::format("hh:mm tt", &now),
+                }
+            };
+            self.outln(io, &shown);
+            return self.ok();
+        }
+        let order = self.date_order();
+        let (current, prompt, refused) = match (dos, date) {
+            (false, true) => (
+                format!("The current date is: {} ", self.date_string()),
+                format!("Enter the new date: ({}) ", order.hint()),
+                "The system cannot accept the date entered.",
+            ),
+            (false, false) => (
+                format!("The current time is: {}", self.time_string()),
+                "Enter the new time: ".to_string(),
+                "The system cannot accept the time entered.",
+            ),
+            // MS-DOS's texts (COMMAND.SKL, messages 1032-1037; 1031/1035 for a refusal).
+            (true, true) => (
+                format!("Current date is {}", crate::clock::format("ddd MM-dd-yyyy", &now)),
+                format!("Enter new date ({}): ", order.hint()),
+                "Invalid date",
+            ),
+            (true, false) => {
+                let half = if now.hour < 12 { "a" } else { "p" };
+                (
+                    format!("Current time is {}{half}", crate::clock::format("h:mm:ss.cc", &now)),
+                    "Enter new time: ".to_string(),
+                    "Invalid time",
+                )
+            }
+        };
+        let mut typed = (!arg.is_empty()).then(|| arg.to_string());
+        if typed.is_none() {
+            self.outln(io, &current);
+        }
+        loop {
+            if let Some(text) = typed.take() {
+                let parsed =
+                    if date { order.parse(&text, &self.host.now()) } else { crate::clock::parse_time(&text, &now) };
+                match parsed {
+                    Some(t) => {
+                        if self.host.set_clock(t).is_err() {
+                            return self.fail(io, "A required privilege is not held by the client.");
+                        }
+                        return self.ok();
+                    }
+                    // cmd.exe says so on stdout and asks again.
+                    None => self.outln(io, refused),
+                }
+            }
+            self.out(io, &prompt);
+            let console = matches!(io.stdin, crate::host::Source::Console);
+            let Some(line) = self.read_line(io) else {
+                return self.fail(io, "");
+            };
+            if !console {
+                self.outln(io, "");
+            }
+            if line.trim().is_empty() {
+                return self.ok();
+            }
+            typed = Some(line);
+        }
+    }
+
     /// `command /?`: the command's usage instead of running it.
     pub(crate) fn show_help(&mut self, name: &str, io: &Io) -> Flow {
         match crate::help::text(name, self.dialect) {
@@ -230,7 +309,7 @@ impl<H: Host> Interpreter<H> {
                         _ => return Some(self.fail(io, "Invalid code page")),
                     }
                 }
-                let number = self.code_page.map_or(65001, |p| p.number());
+                let number = self.active_code_page();
                 self.outln(io, &format!("Active code page: {number}"));
                 self.ok()
             }
@@ -274,24 +353,8 @@ impl<H: Host> Interpreter<H> {
                 self.outln(io, "");
                 self.ok()
             }
-            "DATE" => {
-                let d = self.date_string();
-                if rest.trim().eq_ignore_ascii_case("/t") {
-                    self.outln(io, &d);
-                } else {
-                    self.outln(io, &format!("The current date is: {d}"));
-                }
-                self.ok()
-            }
-            "TIME" => {
-                let t = self.time_string();
-                if rest.trim().eq_ignore_ascii_case("/t") {
-                    self.outln(io, &t[..5]);
-                } else {
-                    self.outln(io, &format!("The current time is: {t}"));
-                }
-                self.ok()
-            }
+            "DATE" => self.cmd_date_time(rest, io, true),
+            "TIME" => self.cmd_date_time(rest, io, false),
             "START" => self.cmd_start(rest, io),
             // Parsed by phase 2; reaching here means the line was e.g. `if` alone.
             "IF" | "FOR" => self.fail(io, "The syntax of the command is incorrect."),
@@ -619,7 +682,7 @@ impl<H: Host> Interpreter<H> {
         }
         let mut failed = false;
         for f in files {
-            let full = self.abs(&f);
+            let full = self.resolve_for_reading(&f);
             let name = winpath::file_name(&full).to_string();
             let paths: Vec<String> = if winpath::has_wildcard(&name) {
                 let dir = winpath::parent(&full);
@@ -732,6 +795,9 @@ impl<H: Host> Interpreter<H> {
         let (flags, patterns) = switches(rest);
         let quiet = flags.iter().any(|f| f == "Q");
         let recursive = flags.iter().any(|f| f == "S");
+        let force = flags.iter().any(|f| f == "F");
+        let each = flags.iter().any(|f| f == "P");
+        let filter = AttributeFilter::from_switches(&flags);
         if patterns.is_empty() {
             return self.fail(io, "The syntax of the command is incorrect.");
         }
@@ -741,16 +807,15 @@ impl<H: Host> Interpreter<H> {
                 full = winpath::join(&full, "*");
             }
             let (dir, pattern) = (winpath::parent(&full), winpath::file_name(&full).to_string());
-            if !quiet && (pattern == "*" || pattern == "*.*") {
-                self.out(io, &format!("{}, Are you sure (Y/N)? ", winpath::join(&dir, "*")));
-                let answer = self.read_line(io).unwrap_or_default();
-                if !answer.trim().eq_ignore_ascii_case("y") {
+            if !quiet && !each && (pattern == "*" || pattern == "*.*") {
+                let question = format!("{}, Are you sure (Y/N)? ", winpath::join(&dir, "*"));
+                if !crate::applets::ask_yes_no(self, io, &question) {
                     continue;
                 }
             }
             let mut dirs = vec![dir];
             let mut i = 0;
-            let mut deleted = 0;
+            let mut matched = 0;
             while i < dirs.len() {
                 let d = dirs[i].clone();
                 if recursive {
@@ -758,20 +823,47 @@ impl<H: Host> Interpreter<H> {
                         self.matching(&d, "*", Some(true)).into_iter().map(|s| winpath::join(&d, &s)).collect();
                     dirs.extend(subs);
                 }
-                for name in self.matching(&d, &pattern, Some(false)) {
-                    let path = winpath::join(&d, &name);
+                // Hidden and system files match too; the attribute filter decides about them.
+                let mut entries: Vec<crate::host::DirEntry> = self
+                    .host
+                    .read_dir(&d)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|e| !e.info.is_dir && winpath::wildcard_match(&pattern, &e.name))
+                    .collect();
+                entries.sort_by_key(|e| e.name.to_lowercase());
+                for entry in entries {
+                    matched += 1;
+                    let path = winpath::join(&d, &entry.name);
+                    let info = entry.info;
+                    if !filter.matches(&info) {
+                        continue;
+                    }
+                    if each && !crate::applets::ask_yes_no(self, io, &format!("{path}, Delete (Y/N)? ")) {
+                        continue;
+                    }
+                    if info.readonly {
+                        if !force {
+                            // cmd.exe names the file on stdout and refuses on stderr.
+                            self.outln(io, &path);
+                            self.errln(io, "Access is denied.");
+                            continue;
+                        }
+                        let attributes = crate::host::Attributes { readonly: false, ..attributes_of(&info) };
+                        let _ = self.host.set_attributes(&path, attributes);
+                    }
                     if self.host.remove_file(&path).is_ok() {
-                        deleted += 1;
                         if recursive && !quiet {
                             self.outln(io, &format!("Deleted file - {path}"));
                         }
                     } else {
-                        self.errln(io, &format!("{path}\nAccess is denied."));
+                        self.outln(io, &path);
+                        self.errln(io, "Access is denied.");
                     }
                 }
                 i += 1;
             }
-            if deleted == 0 {
+            if matched == 0 {
                 // DEL reports a miss but leaves ERRORLEVEL alone, as cmd does.
                 self.errln(io, &format!("Could Not Find {full}"));
             }
@@ -806,7 +898,7 @@ impl<H: Host> Interpreter<H> {
 
     /// Expands a COPY/MOVE source into files.
     fn sources(&self, pattern: &str) -> Vec<String> {
-        let full = self.abs(pattern);
+        let full = self.resolve_for_reading(pattern);
         let name = winpath::file_name(&full).to_string();
         if is_nul(&full) {
             return vec![full];
@@ -825,47 +917,61 @@ impl<H: Host> Interpreter<H> {
     }
 
     fn cmd_copy(&mut self, rest: &str, io: &Io) -> Flow {
-        let (_, mut args) = switches(rest);
-        if args.is_empty() {
-            return self.fail(io, "The syntax of the command is incorrect.");
-        }
-        let dest = if args.len() > 1 { args.pop().unwrap_or_default() } else { ".".into() };
-        let mut files = Vec::new();
-        for a in &args {
-            for part in a.split('+').filter(|p| !p.is_empty()) {
-                let found = self.sources(part);
-                if found.is_empty() {
-                    self.errln(io, "The system cannot find the file specified.");
-                    self.outln(io, "        0 file(s) copied.");
-                    return self.fail(io, "");
-                }
-                files.extend(found);
+        // COPY reports a malformed command line on stdout (recorded from cmd.exe).
+        let syntax = |me: &mut Self| {
+            me.outln(io, "The syntax of the command is incorrect.");
+            me.fail(io, "")
+        };
+        let Some(groups) = copy_operands(rest) else { return syntax(self) };
+        let (sources, dest) = match groups.as_slice() {
+            [src] => (src.clone(), CopyOperand { path: ".".into(), mode: None }),
+            [src, dst] if dst.len() == 1 => (src.clone(), dst[0].clone()),
+            _ => return syntax(self),
+        };
+        let mut files: Vec<(String, Option<CopyMode>)> = Vec::new();
+        for part in &sources {
+            let found = self.sources(&part.path);
+            if found.is_empty() {
+                self.errln(io, "The system cannot find the file specified.");
+                self.outln(io, "        0 file(s) copied.");
+                return self.fail(io, "");
             }
+            files.extend(found.into_iter().map(|f| (f, part.mode)));
         }
-        let dest_full = self.abs(&dest);
+        let dest_full = self.abs(&dest.path);
         let dest_is_dir = self.host.metadata(&dest_full).is_some_and(|m| m.is_dir);
-        let concatenate = !dest_is_dir && (files.len() > 1 || args.iter().any(|a| a.contains('+')));
+        let concatenate = !dest_is_dir && (files.len() > 1 || sources.len() > 1);
         let mut copied = 0;
         if concatenate {
+            // A concatenation is ASCII unless told otherwise: each source ends at its first
+            // Ctrl+Z, and the result gets one.
             let mut data = Vec::new();
-            for f in &files {
-                data.extend(self.host.read_file(f).unwrap_or_default());
+            for (f, mode) in &files {
+                self.outln(io, winpath::file_name(f));
+                let bytes = self.host.read_file(f).unwrap_or_default();
+                data.extend(read_as(bytes, mode.unwrap_or(CopyMode::Ascii)));
             }
+            finish_as(&mut data, dest.mode.unwrap_or(CopyMode::Ascii));
             let ok = self.host.create_file(&dest_full, false).and_then(|mut out| out.write_all(&data)).is_ok();
             copied = ok as usize;
         } else {
-            for f in &files {
+            for (f, mode) in &files {
                 let target =
                     if dest_is_dir { winpath::join(&dest_full, winpath::file_name(f)) } else { dest_full.clone() };
                 if target.eq_ignore_ascii_case(f) {
                     self.errln(io, "The file cannot be copied onto itself.");
                     continue;
                 }
+                let (src_mode, dst_mode) = (mode.unwrap_or(CopyMode::Binary), dest.mode.unwrap_or(CopyMode::Binary));
                 let done = if is_nul(f) {
                     // `copy nul x` makes an empty file.
                     self.host.create_file(&target, false).is_ok()
-                } else {
+                } else if src_mode == CopyMode::Binary && dst_mode == CopyMode::Binary {
                     self.host.copy_file(f, &target).is_ok()
+                } else {
+                    let mut data = read_as(self.host.read_file(f).unwrap_or_default(), src_mode);
+                    finish_as(&mut data, dst_mode);
+                    self.host.create_file(&target, false).and_then(|mut out| out.write_all(&data)).is_ok()
                 };
                 if done {
                     copied += 1;
@@ -914,13 +1020,12 @@ impl<H: Host> Interpreter<H> {
     }
 
     fn cmd_dir(&mut self, rest: &str, io: &Io) -> Flow {
-        let (flags, args) = switches(rest);
-        let bare = flags.iter().any(|f| f == "B");
-        let recursive = flags.iter().any(|f| f == "S");
-        let attr = flags
-            .iter()
-            .find(|f| f.starts_with('A'))
-            .map(|f| f.trim_start_matches('A').trim_start_matches(':').to_string());
+        // DIRCMD's switches come first; the command line's follow them.
+        let preset = self.env.get("DIRCMD").unwrap_or("").to_string();
+        let (mut flags, _) = switches(&preset);
+        let (line_flags, args) = switches(rest);
+        flags.extend(line_flags);
+        let opts = DirOptions::parse(&flags);
         let target = args.first().cloned().unwrap_or_else(|| ".".into());
         let mut full = self.abs(&target);
         if winpath::drive_of(&full).is_some_and(|d| !self.drive_usable(d, io)) {
@@ -931,75 +1036,134 @@ impl<H: Host> Interpreter<H> {
             pattern = winpath::file_name(&full).to_string();
             full = winpath::parent(&full);
         }
-        let want = |is_dir: bool, hidden: bool| -> bool {
-            match attr.as_deref() {
-                None => !hidden,
-                Some("") => true,
-                Some(a) if a.contains("-D") => !is_dir,
-                Some(a) if a.contains('D') => is_dir,
-                Some(_) => true,
-            }
-        };
+        let volume = winpath::drive_of(&full).and_then(|d| self.host.volume(d));
         let mut dirs = vec![full.clone()];
         let mut found_any = false;
-        let mut total_files = 0u64;
-        let mut total_bytes = 0u64;
+        let (mut total_files, mut total_bytes, mut total_dirs) = (0u64, 0u64, 0u64);
         let mut i = 0;
-        if !bare {
+        let mut pager = (opts.pause && matches!(io.stdout, crate::host::Sink::Console))
+            .then(|| self.host.console_size())
+            .flatten()
+            .map(|(_, rows)| (usize::from(rows).saturating_sub(1).max(1), 0usize));
+        let mut say = |me: &mut Self, line: &str| {
+            if let Some((page, used)) = pager.as_mut() {
+                if *used >= *page {
+                    me.out(io, "Press any key to continue . . . ");
+                    let _ = me.host.console_read_key(None);
+                    me.outln(io, "");
+                    *used = 0;
+                }
+                *used += 1;
+            }
+            me.outln(io, line);
+        };
+        if !opts.bare {
             let drive = winpath::drive_of(&full).unwrap_or('C');
-            self.outln(io, &format!(" Volume in drive {drive} has no label."));
-            self.outln(io, " Volume Serial Number is 0000-0000");
+            let lines = crate::applets::volume_lines(drive, &volume.clone().unwrap_or_default(), " ");
+            for l in lines {
+                say(self, &l);
+            }
         }
+        let columns = self.host.console_size().map_or(80, |(c, _)| usize::from(c));
         while i < dirs.len() {
             let d = dirs[i].clone();
             let mut entries = self.host.read_dir(&d).unwrap_or_default();
             entries.sort_by_key(|e| e.name.to_lowercase());
-            if recursive {
+            if opts.recursive {
                 dirs.extend(
                     entries.iter().filter(|e| e.info.is_dir && !e.info.hidden).map(|e| winpath::join(&d, &e.name)),
                 );
             }
-            let shown: Vec<_> = entries
+            let mut shown: Vec<crate::host::DirEntry> = entries
                 .into_iter()
-                .filter(|e| winpath::wildcard_match(&pattern, &e.name) && want(e.info.is_dir, e.info.hidden))
+                .filter(|e| winpath::wildcard_match(&pattern, &e.name) && opts.filter.matches(&e.info))
                 .collect();
+            // `.` and `..` head a listing of every name in a folder below a root.
+            let is_root = winpath::split_drive(&d).1.trim_matches('\\').is_empty();
+            if !opts.bare && !is_root && (pattern == "*" || pattern == "*.*") {
+                let dot = |name: &str| crate::host::DirEntry {
+                    name: name.to_string(),
+                    info: crate::host::FileInfo {
+                        is_dir: true,
+                        modified: self.host.metadata(&d).and_then(|m| m.modified),
+                        ..Default::default()
+                    },
+                };
+                if opts.filter.matches(&dot(".").info) {
+                    shown.insert(0, dot(".."));
+                    shown.insert(0, dot("."));
+                }
+            }
             if shown.is_empty() {
                 i += 1;
                 continue;
             }
+            if let Some(order) = &opts.order {
+                order.sort(&mut shown);
+            }
             found_any = true;
-            if !bare {
-                self.outln(io, "");
-                self.outln(io, &format!(" Directory of {d}"));
-                self.outln(io, "");
+            if !opts.bare {
+                say(self, "");
+                say(self, &format!(" Directory of {d}"));
+                say(self, "");
             }
             let (mut files, mut bytes) = (0u64, 0u64);
             for e in &shown {
-                if bare {
-                    let line = if recursive { winpath::join(&d, &e.name) } else { e.name.clone() };
-                    self.outln(io, &line);
-                    continue;
-                }
-                let stamp = e.info.modified.map(|t| {
-                    let (h, ampm) = match t.hour {
-                        0 => (12, "AM"),
-                        1..=11 => (t.hour, "AM"),
-                        12 => (12, "PM"),
-                        h => (h - 12, "PM"),
-                    };
-                    format!("{:02}/{:02}/{:04}  {:02}:{:02} {ampm}", t.month, t.day, t.year, h, t.minute)
-                });
-                let stamp = stamp.unwrap_or_else(|| " ".repeat(20));
-                let size =
-                    if e.info.is_dir { "<DIR>         ".to_string() } else { format!("{:>14}", grouped(e.info.size)) };
-                self.outln(io, &format!("{stamp}    {size} {}", e.name));
-                if !e.info.is_dir {
+                if e.info.is_dir {
+                    total_dirs += 1;
+                } else {
                     files += 1;
                     bytes += e.info.size;
                 }
             }
-            if !bare {
-                self.outln(io, &format!("{:>16} File(s) {:>14} bytes", files, grouped(bytes)));
+            if opts.bare {
+                for e in &shown {
+                    let line = if opts.recursive { winpath::join(&d, &e.name) } else { e.name.clone() };
+                    say(self, &line);
+                }
+            } else if opts.wide {
+                let cells: Vec<String> = shown
+                    .iter()
+                    .map(|e| if e.info.is_dir { format!("[{}]", e.name) } else { e.name.clone() })
+                    .collect();
+                let width = cells.iter().map(|c| c.chars().count()).max().unwrap_or(0) + 2;
+                let per_row = (columns / width).max(1);
+                for row in cells.chunks(per_row) {
+                    let line: String = row.iter().map(|c| format!("{c:<width$}")).collect();
+                    say(self, &line);
+                }
+            } else {
+                for e in &shown {
+                    let configured = e.info.modified.and_then(|t| {
+                        let time = if self.env.get("CMD_TIME_FORMAT").is_some_and(|f| !f.is_empty()) {
+                            crate::clock::format("HH:mm", &t)
+                        } else {
+                            crate::clock::format("hh:mm tt", &t)
+                        };
+                        self.short_date(&t).map(|d| format!("{d:<10}  {time:<8}"))
+                    });
+                    let stamp = configured.or_else(|| {
+                        e.info.modified.map(|t| {
+                            let (h, ampm) = match t.hour {
+                                0 => (12, "AM"),
+                                1..=11 => (t.hour, "AM"),
+                                12 => (12, "PM"),
+                                h => (h - 12, "PM"),
+                            };
+                            format!("{:02}/{:02}/{:04}  {:02}:{:02} {ampm}", t.month, t.day, t.year, h, t.minute)
+                        })
+                    });
+                    let stamp = stamp.unwrap_or_else(|| " ".repeat(20));
+                    let size = if e.info.is_dir {
+                        "<DIR>         ".to_string()
+                    } else {
+                        format!("{:>14}", grouped(e.info.size))
+                    };
+                    say(self, &format!("{stamp}    {size} {}", e.name));
+                }
+            }
+            if !opts.bare {
+                say(self, &format!("{:>16} File(s) {:>14} bytes", files, grouped(bytes)));
             }
             total_files += files;
             total_bytes += bytes;
@@ -1008,10 +1172,15 @@ impl<H: Host> Interpreter<H> {
         if !found_any {
             return self.fail(io, "File Not Found");
         }
-        if !bare && recursive {
-            self.outln(io, "");
-            self.outln(io, "     Total Files Listed:");
-            self.outln(io, &format!("{:>16} File(s) {:>14} bytes", total_files, grouped(total_bytes)));
+        if !opts.bare {
+            if opts.recursive {
+                say(self, "");
+                say(self, "     Total Files Listed:");
+                say(self, &format!("{:>16} File(s) {:>14} bytes", total_files, grouped(total_bytes)));
+            }
+            if let Some(v) = &volume {
+                say(self, &format!("{:>16} Dir(s)  {:>14} bytes free", total_dirs, grouped(v.free)));
+            }
         }
         self.ok()
     }
@@ -1286,6 +1455,261 @@ fn is_url(s: &str) -> bool {
 
 use std::io::Write as _;
 
+/// The `/A[[:]attributes]` selection of DIR and DEL: each letter (`D R H S A I L O`) must be
+/// set, or with `-` before it clear. Without `/A` hidden and system files are left out; `/A`
+/// alone takes everything.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct AttributeFilter {
+    wanted: Vec<(char, bool)>,
+}
+
+impl AttributeFilter {
+    /// The filter the switches give (`A`, `A:HS`, `A-D`, …, as `switches` upper-cases them).
+    pub(crate) fn from_switches(flags: &[String]) -> Self {
+        match flags.iter().rev().find(|f| f.starts_with('A')) {
+            Some(f) => Self::parse(f[1..].trim_start_matches(':')),
+            None => AttributeFilter { wanted: vec![('H', false), ('S', false)] },
+        }
+    }
+
+    fn parse(spec: &str) -> Self {
+        let mut wanted = Vec::new();
+        let mut negate = false;
+        for c in spec.chars() {
+            match c.to_ascii_uppercase() {
+                '-' => negate = true,
+                l @ ('D' | 'R' | 'H' | 'S' | 'A' | 'I' | 'L' | 'O') => {
+                    wanted.push((l, !negate));
+                    negate = false;
+                }
+                _ => negate = false,
+            }
+        }
+        AttributeFilter { wanted }
+    }
+
+    pub(crate) fn matches(&self, info: &crate::host::FileInfo) -> bool {
+        self.wanted.iter().all(|&(letter, set)| {
+            let has = match letter {
+                'D' => info.is_dir,
+                'R' => info.readonly,
+                'H' => info.hidden,
+                'S' => info.system,
+                'A' => info.archive,
+                _ => false,
+            };
+            has == set
+        })
+    }
+}
+
+/// DIR's switches, after DIRCMD's and the command line's are taken in that order.
+struct DirOptions {
+    bare: bool,
+    recursive: bool,
+    wide: bool,
+    pause: bool,
+    filter: AttributeFilter,
+    order: Option<DirOrder>,
+}
+
+impl DirOptions {
+    fn parse(flags: &[String]) -> Self {
+        let mut o = DirOptions {
+            bare: false,
+            recursive: false,
+            wide: false,
+            pause: false,
+            filter: AttributeFilter::from_switches(&[]),
+            order: None,
+        };
+        for f in flags {
+            let (off, name) = match f.strip_prefix('-') {
+                Some(n) => (true, n),
+                None => (false, f.as_str()),
+            };
+            match name.chars().next() {
+                Some('B') => o.bare = !off,
+                Some('S') => o.recursive = !off,
+                Some('W') => o.wide = !off,
+                Some('P') => o.pause = !off,
+                Some('A') if off => o.filter = AttributeFilter::from_switches(&[]),
+                Some('A') => o.filter = AttributeFilter::from_switches(std::slice::from_ref(f)),
+                Some('O') if off => o.order = None,
+                Some('O') => {
+                    // Each /O adds its keys after those already given (recorded: DIRCMD=/O-N
+                    // and `dir /ON` still sort by -N).
+                    let keys = DirOrder::parse(name[1..].trim_start_matches(':'));
+                    o.order = Some(match o.order.take() {
+                        Some(mut before) => {
+                            before.keys.extend(keys.keys);
+                            before
+                        }
+                        None => keys,
+                    });
+                }
+                _ => {}
+            }
+        }
+        o
+    }
+}
+
+/// DIR's `/O` sort order: keys compared left to right, each ascending or (`-`) descending.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct DirOrder {
+    keys: Vec<(char, bool)>,
+}
+
+impl DirOrder {
+    /// `N E S D G`, `-` reversing the next; `/O` alone is `/OGN`.
+    fn parse(spec: &str) -> Self {
+        let mut keys = Vec::new();
+        let mut descending = false;
+        for c in spec.chars() {
+            match c.to_ascii_uppercase() {
+                '-' => descending = true,
+                k @ ('N' | 'E' | 'S' | 'D' | 'G') => {
+                    keys.push((k, descending));
+                    descending = false;
+                }
+                _ => descending = false,
+            }
+        }
+        if keys.is_empty() {
+            keys = vec![('G', false), ('N', false)];
+        }
+        DirOrder { keys }
+    }
+
+    fn compare(&self, a: &crate::host::DirEntry, b: &crate::host::DirEntry) -> std::cmp::Ordering {
+        use std::cmp::Ordering;
+        for &(key, descending) in &self.keys {
+            let ord = match key {
+                'G' => b.info.is_dir.cmp(&a.info.is_dir),
+                'N' => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+                'E' => {
+                    let ext = |e: &crate::host::DirEntry| {
+                        if e.info.is_dir { String::new() } else { winpath::split_ext(&e.name).1.to_lowercase() }
+                    };
+                    ext(a).cmp(&ext(b))
+                }
+                'S' => a.info.size.cmp(&b.info.size),
+                'D' => {
+                    let at = |e: &crate::host::DirEntry| {
+                        e.info
+                            .modified
+                            .map(|t| (t.year, t.month, t.day, t.hour, t.minute, t.second, e.info.modified_nanos))
+                    };
+                    at(a).cmp(&at(b))
+                }
+                _ => Ordering::Equal,
+            };
+            let ord = if descending { ord.reverse() } else { ord };
+            if ord != Ordering::Equal {
+                return ord;
+            }
+        }
+        Ordering::Equal
+    }
+
+    /// Sorts as cmd.exe's C runtime does: a short list (up to eight entries) by repeatedly moving
+    /// the greatest remaining entry to the end, which decides the order of equal keys (recorded:
+    /// `/OE` lists `c.txt` before `b.txt`); a longer one stably.
+    fn sort(&self, entries: &mut [crate::host::DirEntry]) {
+        if entries.len() > 8 {
+            entries.sort_by(|a, b| self.compare(a, b));
+            return;
+        }
+        let mut hi = entries.len();
+        while hi > 1 {
+            let mut max = 0;
+            for p in 1..hi {
+                if self.compare(&entries[p], &entries[max]) == std::cmp::Ordering::Greater {
+                    max = p;
+                }
+            }
+            entries.swap(max, hi - 1);
+            hi -= 1;
+        }
+    }
+}
+
+/// The DOS attributes a file has.
+fn attributes_of(info: &crate::host::FileInfo) -> crate::host::Attributes {
+    crate::host::Attributes { readonly: info.readonly, hidden: info.hidden, system: info.system, archive: info.archive }
+}
+
+/// How COPY treats a file: as text ending at the first Ctrl+Z, or as bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CopyMode {
+    Ascii,
+    Binary,
+}
+
+/// A file named on COPY's command line, with the mode a `/A` or `/B` gave it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CopyOperand {
+    path: String,
+    mode: Option<CopyMode>,
+}
+
+/// COPY's operands in groups: each group is one argument, its parts joined by `+`. `/A` and `/B`
+/// apply to the file they follow and every later one, or before any file to all of them, as
+/// recorded from cmd.exe. `None` for an empty command line.
+fn copy_operands(rest: &str) -> Option<Vec<Vec<CopyOperand>>> {
+    let mut groups: Vec<Vec<CopyOperand>> = Vec::new();
+    let mut current = None;
+    let mut joining = false;
+    for word in split_batch_args(rest) {
+        if let Some(switch) = word.strip_prefix('/') {
+            let mode = match switch.to_ascii_uppercase().as_str() {
+                "A" => CopyMode::Ascii,
+                "B" => CopyMode::Binary,
+                _ => continue,
+            };
+            current = Some(mode);
+            if let Some(last) = groups.last_mut().and_then(|g| g.last_mut()) {
+                last.mode = Some(mode);
+            }
+            continue;
+        }
+        let parts: Vec<&str> = word.split('+').collect();
+        let leading_plus = word.starts_with('+');
+        for (k, part) in parts.iter().enumerate() {
+            let path = strip_quotes(part).into_owned();
+            if path.is_empty() {
+                continue;
+            }
+            let operand = CopyOperand { path, mode: current };
+            let join = (k > 0) || (k == 0 && (joining || leading_plus));
+            match groups.last_mut() {
+                Some(g) if join => g.push(operand),
+                _ => groups.push(vec![operand]),
+            }
+        }
+        joining = word.ends_with('+');
+    }
+    (!groups.is_empty()).then_some(groups)
+}
+
+/// A source's bytes as its mode reads them: ASCII stops at the first Ctrl+Z.
+fn read_as(mut bytes: Vec<u8>, mode: CopyMode) -> Vec<u8> {
+    if mode == CopyMode::Ascii
+        && let Some(end) = bytes.iter().position(|&b| b == 0x1a)
+    {
+        bytes.truncate(end);
+    }
+    bytes
+}
+
+/// An ASCII destination ends with one Ctrl+Z.
+fn finish_as(bytes: &mut Vec<u8>, mode: CopyMode) {
+    if mode == CopyMode::Ascii {
+        bytes.push(0x1a);
+    }
+}
+
 /// The body of a SET assignment: in `"name=value"rest` only what lies between the first and the
 /// last quote counts.
 fn unquote_assignment(r: &str) -> &str {
@@ -1356,6 +1780,36 @@ mod tests {
         assert_eq!(unquote_assignment("\"y=q\"rest"), "y=q");
         assert_eq!(unquote_assignment("\"a=\"b\" c"), "a=\"b");
         assert_eq!(unquote_assignment("x=1"), "x=1");
+    }
+
+    #[test]
+    fn attribute_filters() {
+        let file = |hidden, readonly| crate::host::FileInfo { hidden, readonly, ..Default::default() };
+        let none = AttributeFilter::from_switches(&[]);
+        assert!(none.matches(&file(false, true)));
+        assert!(!none.matches(&file(true, false)));
+        let all = AttributeFilter::from_switches(&["A".into()]);
+        assert!(all.matches(&file(true, false)));
+        let not_ro = AttributeFilter::from_switches(&["A:-R-H-S".into()]);
+        assert!(!not_ro.matches(&file(false, true)));
+        assert!(not_ro.matches(&file(false, false)));
+        assert!(AttributeFilter::from_switches(&["AH".into()]).matches(&file(true, false)));
+    }
+
+    #[test]
+    fn copy_modes_follow_the_file_they_come_after() {
+        let ops = copy_operands("a.bin /a o6.bin").unwrap();
+        assert_eq!(ops[0][0].mode, Some(CopyMode::Ascii));
+        assert_eq!(ops[1][0].mode, Some(CopyMode::Ascii));
+        let ops = copy_operands("/a a.bin o7.bin /b").unwrap();
+        assert_eq!((ops[0][0].mode, ops[1][0].mode), (Some(CopyMode::Ascii), Some(CopyMode::Binary)));
+        let ops = copy_operands("/b a.bin+c.bin o9.bin /a").unwrap();
+        assert_eq!(ops[0].iter().map(|o| o.mode).collect::<Vec<_>>(), vec![Some(CopyMode::Binary); 2]);
+        assert_eq!(ops[1][0].mode, Some(CopyMode::Ascii));
+        let ops = copy_operands("a + b c").unwrap();
+        assert_eq!(ops.len(), 2);
+        assert_eq!(ops[0].len(), 2);
+        assert_eq!(copy_operands("/a a /b c d").unwrap().len(), 3);
     }
 
     #[test]

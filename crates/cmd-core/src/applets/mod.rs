@@ -206,7 +206,7 @@ fn inputs<H: Host>(me: &mut Interpreter<H>, files: &[String], io: &Io) -> Result
     }
     let mut out = Vec::new();
     for f in files {
-        let path = me.abs(f);
+        let path = me.resolve_for_reading(f);
         match me.host.read_file(&path) {
             Ok(data) => out.push(Input::of_text(Some(f.to_uppercase()), &crate::interp::decode(&data))),
             Err(_) => return Err(f.clone()),

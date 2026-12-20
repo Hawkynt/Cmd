@@ -1049,7 +1049,7 @@ impl<H: Host> Interpreter<H> {
                     if t.eq_ignore_ascii_case("NUL") {
                         io.stdin = Source::Null;
                     } else {
-                        let path = self.abs(&t);
+                        let path = self.resolve_for_reading(&t);
                         if self.host.metadata(&path).is_none_or(|m| m.is_dir) {
                             self.errln(&io, "The system cannot find the file specified.");
                             self.last_code = 1;
@@ -1271,7 +1271,7 @@ impl<H: Host> Interpreter<H> {
             text = self.capture(&set[1..set.len() - 1], io);
         } else {
             for file in split_batch_args(set) {
-                let path = self.abs(&strip_quotes(&file));
+                let path = self.resolve_for_reading(&strip_quotes(&file));
                 match self.host.read_file(&path) {
                     Ok(bytes) => text.push_str(&self.decode_file(&bytes)),
                     Err(_) => {
@@ -1528,6 +1528,16 @@ impl<H: Host> Interpreter<H> {
         if let Some(found) = try_base(&winpath::join(&self.cwd, name)) {
             return Some(found);
         }
+        // APPEND /X:ON hooks the search of the current folder, so its data path comes before PATH.
+        if let Some(found) = self
+            .residents
+            .append
+            .as_ref()
+            .filter(|a| a.search_programs)
+            .and_then(|a| a.folders().into_iter().find_map(|d| try_base(&winpath::join(&self.abs(d), name))))
+        {
+            return Some(found);
+        }
         let path = self.env.get("PATH").unwrap_or("").to_string();
         path.split(';')
             .map(|d| strip_quotes(d.trim()))
@@ -1611,6 +1621,30 @@ impl<H: Host> Interpreter<H> {
         self.cwd = target.to_string();
     }
 
+    /// The file a program opening `name` for reading gets: `name` itself when it exists, else, while
+    /// APPEND has a data path (COMMAND), the first of its folders that holds the name (spec §6,
+    /// `APPEND`); `name` again when none does. `/PATH:OFF` leaves names with a drive or folder alone.
+    /// Writes never come here.
+    pub(crate) fn resolve_for_reading(&self, name: &str) -> String {
+        let full = self.abs(name);
+        let Some(append) = &self.residents.append else { return full };
+        let file = winpath::file_name(name);
+        if append.path.is_none()
+            || file.is_empty()
+            || winpath::has_wildcard(file)
+            || self.host.metadata(&full).is_some()
+            || (!append.with_paths && name.contains(['\\', '/', ':']))
+        {
+            return full;
+        }
+        append
+            .folders()
+            .into_iter()
+            .map(|dir| winpath::join(&self.abs(dir), file))
+            .find(|candidate| self.host.metadata(candidate).is_some_and(|m| !m.is_dir))
+            .unwrap_or(full)
+    }
+
     /// Resolves a path against the current directories.
     pub fn abs(&self, path: &str) -> String {
         winpath::absolutize(&self.cwd, |d| self.cwd_of(d), path)
@@ -1642,15 +1676,43 @@ impl<H: Host> Interpreter<H> {
         })
     }
 
+    /// Today as `%DATE%`, `DATE /T` and `$D` show it: `Sun 12/20/2026`, or as `CMD_DATE_FORMAT`
+    /// spells it (spec §8).
     pub(crate) fn date_string(&self) -> String {
         let t = self.host.now();
-        const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-        format!("{} {:02}/{:02}/{:04}", DAYS[(t.weekday % 7) as usize], t.month, t.day, t.year)
+        match self.env.get("CMD_DATE_FORMAT").filter(|f| !f.is_empty()) {
+            Some(f) => crate::clock::format(f, &t),
+            None => crate::clock::format("ddd MM/dd/yyyy", &t),
+        }
     }
 
+    /// The time as `%TIME%`, `TIME` and `$T` show it: ` 9:05:07.42`, or as `CMD_TIME_FORMAT`
+    /// spells it.
     pub(crate) fn time_string(&self) -> String {
         let t = self.host.now();
-        format!("{:2}:{:02}:{:02}.{:02}", t.hour, t.minute, t.second, t.centisecond)
+        match self.env.get("CMD_TIME_FORMAT").filter(|f| !f.is_empty()) {
+            Some(f) => crate::clock::format(f, &t),
+            None => crate::clock::format("H:mm:ss.cc", &t),
+        }
+    }
+
+    /// The code page CHCP and MODE report: the one CHCP selected, else 65001 (UTF-8, spec §3).
+    pub(crate) fn active_code_page(&self) -> u32 {
+        self.code_page.map_or(65001, |p| p.number())
+    }
+
+    /// A file's date as DIR and FORFILES' `@fdate` show it when `CMD_DATE_FORMAT` is set: that
+    /// pattern without the weekday. `None` for the US default, which each command spells itself.
+    pub(crate) fn short_date(&self, t: &crate::host::LocalTime) -> Option<String> {
+        let pattern = self.env.get("CMD_DATE_FORMAT").filter(|f| !f.is_empty())?;
+        let short = pattern.replace("ddd ", "").replace("ddd", "");
+        Some(crate::clock::format(short.trim(), t))
+    }
+
+    /// The date order the DATE prompt names and reads: `mm-dd-yy`, or the order of the day, month
+    /// and year in `CMD_DATE_FORMAT`.
+    pub(crate) fn date_order(&self) -> crate::clock::DateOrder {
+        crate::clock::DateOrder::of(self.env.get("CMD_DATE_FORMAT").unwrap_or("MM/dd/yyyy"))
     }
 
     /// What `VER` and `$V` show: the host's operating system in the shape scripts parse, cmd's

@@ -19,6 +19,9 @@ pub struct FileInfo {
     pub executable: bool,
     /// Last modification, local time.
     pub modified: Option<LocalTime>,
+    /// The nanoseconds of the last modification within its second, so that files written within
+    /// the same hundredth of a second still sort by time (`DIR /OD`).
+    pub modified_nanos: u32,
 }
 
 /// One entry of a directory listing.
@@ -481,6 +484,11 @@ pub trait Host {
     fn sleep(&mut self, _milliseconds: u64) {}
 
     fn now(&self) -> LocalTime;
+    /// Sets the system clock to a local time (`DATE`, `TIME`). `PermissionDenied` when the
+    /// process may not.
+    fn set_clock(&mut self, _time: LocalTime) -> io::Result<()> {
+        Err(io::ErrorKind::PermissionDenied.into())
+    }
     fn random(&mut self) -> u32;
     /// The state of a drive; a medium that is not mounted may get mounted to answer (`X:`, `CD`).
     fn drive_state(&mut self, drive: char) -> DriveState {
