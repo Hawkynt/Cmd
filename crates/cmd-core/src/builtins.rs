@@ -682,7 +682,7 @@ impl<H: Host> Interpreter<H> {
         }
         let mut failed = false;
         for f in files {
-            let full = self.abs(&f);
+            let full = self.resolve_for_reading(&f);
             let name = winpath::file_name(&full).to_string();
             let paths: Vec<String> = if winpath::has_wildcard(&name) {
                 let dir = winpath::parent(&full);
@@ -898,7 +898,7 @@ impl<H: Host> Interpreter<H> {
 
     /// Expands a COPY/MOVE source into files.
     fn sources(&self, pattern: &str) -> Vec<String> {
-        let full = self.abs(pattern);
+        let full = self.resolve_for_reading(pattern);
         let name = winpath::file_name(&full).to_string();
         if is_nul(&full) {
             return vec![full];

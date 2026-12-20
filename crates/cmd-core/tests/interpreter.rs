@@ -1598,3 +1598,66 @@ fn command_uses_ms_dos_texts_for_date_and_time() {
          Invalid date\nEnter new date (mm-dd-yy): "
     );
 }
+
+fn append_world() -> (FakeHost, Interpreter<FakeHost>) {
+    let host = given();
+    host.dir("C:\\work\\sub").file("C:\\work\\sub\\DATA.TXT", "hello\n");
+    let dos = Options { dialect: Dialect::Command, extensions: false, ..Options::default() };
+    let i = interpreter(&host, dos);
+    (host, i)
+}
+
+#[test]
+fn append_lets_readers_find_data_files() {
+    let (host, mut i) = append_world();
+    i.run_line("APPEND SUB");
+    i.run_line("TYPE DATA.TXT");
+    i.run_line("FIND \"ell\" DATA.TXT");
+    i.run_line("SORT <DATA.TXT");
+    i.run_line("COPY DATA.TXT COPIED.TXT >NUL");
+    assert_eq!(host.stdout(), "hello\n\n---------- DATA.TXT\nhello\nhello\n");
+    assert!(host.0.borrow().files.contains_key("C:\\WORK\\COPIED.TXT"));
+}
+
+#[test]
+fn append_cleared_or_not_loaded_finds_nothing() {
+    let (host, mut i) = append_world();
+    i.run_line("TYPE DATA.TXT");
+    i.run_line("APPEND SUB");
+    i.run_line("APPEND ;");
+    i.run_line("TYPE DATA.TXT");
+    assert!(!host.stdout().contains("hello"), "{}", host.stdout());
+}
+
+#[test]
+fn append_never_redirects_writes() {
+    let (host, mut i) = append_world();
+    i.run_line("APPEND SUB");
+    i.run_line("ECHO x>DATA.TXT");
+    let w = host.0.borrow();
+    assert_eq!(w.files["C:\\WORK\\DATA.TXT"].1.as_deref(), Some(&b"x\n"[..]));
+    assert_eq!(w.files["C:\\WORK\\SUB\\DATA.TXT"].1.as_deref(), Some(&b"hello\n"[..]));
+}
+
+#[test]
+fn append_path_off_leaves_names_with_a_folder_alone() {
+    let (host, mut i) = append_world();
+    i.run_line("APPEND SUB /PATH:OFF");
+    i.run_line("TYPE X\\DATA.TXT");
+    i.run_line("APPEND /PATH:ON");
+    i.run_line("TYPE X\\DATA.TXT");
+    i.run_line("APPEND");
+    assert_eq!(host.stdout(), "hello\nAPPEND=SUB\n");
+}
+
+#[test]
+fn append_x_on_finds_programs_before_path() {
+    let (host, mut i) = append_world();
+    host.file("C:\\work\\sub\\HELLO.BAT", "@echo hi from sub\n");
+    host.file("C:\\tools\\HELLO.BAT", "@echo hi from tools\n");
+    i.run_line("APPEND SUB");
+    i.run_line("HELLO");
+    i.run_line("APPEND /X:ON");
+    i.run_line("HELLO");
+    assert_eq!(host.stdout(), "hi from tools\nhi from sub\n");
+}

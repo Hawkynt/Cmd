@@ -1049,7 +1049,7 @@ impl<H: Host> Interpreter<H> {
                     if t.eq_ignore_ascii_case("NUL") {
                         io.stdin = Source::Null;
                     } else {
-                        let path = self.abs(&t);
+                        let path = self.resolve_for_reading(&t);
                         if self.host.metadata(&path).is_none_or(|m| m.is_dir) {
                             self.errln(&io, "The system cannot find the file specified.");
                             self.last_code = 1;
@@ -1271,7 +1271,7 @@ impl<H: Host> Interpreter<H> {
             text = self.capture(&set[1..set.len() - 1], io);
         } else {
             for file in split_batch_args(set) {
-                let path = self.abs(&strip_quotes(&file));
+                let path = self.resolve_for_reading(&strip_quotes(&file));
                 match self.host.read_file(&path) {
                     Ok(bytes) => text.push_str(&self.decode_file(&bytes)),
                     Err(_) => {
@@ -1528,6 +1528,16 @@ impl<H: Host> Interpreter<H> {
         if let Some(found) = try_base(&winpath::join(&self.cwd, name)) {
             return Some(found);
         }
+        // APPEND /X:ON hooks the search of the current folder, so its data path comes before PATH.
+        if let Some(found) = self
+            .residents
+            .append
+            .as_ref()
+            .filter(|a| a.search_programs)
+            .and_then(|a| a.folders().into_iter().find_map(|d| try_base(&winpath::join(&self.abs(d), name))))
+        {
+            return Some(found);
+        }
         let path = self.env.get("PATH").unwrap_or("").to_string();
         path.split(';')
             .map(|d| strip_quotes(d.trim()))
@@ -1609,6 +1619,30 @@ impl<H: Host> Interpreter<H> {
             self.drive_cwds.insert(old, self.cwd.clone());
         }
         self.cwd = target.to_string();
+    }
+
+    /// The file a program opening `name` for reading gets: `name` itself when it exists, else, while
+    /// APPEND has a data path (COMMAND), the first of its folders that holds the name (spec §6,
+    /// `APPEND`); `name` again when none does. `/PATH:OFF` leaves names with a drive or folder alone.
+    /// Writes never come here.
+    pub(crate) fn resolve_for_reading(&self, name: &str) -> String {
+        let full = self.abs(name);
+        let Some(append) = &self.residents.append else { return full };
+        let file = winpath::file_name(name);
+        if append.path.is_none()
+            || file.is_empty()
+            || winpath::has_wildcard(file)
+            || self.host.metadata(&full).is_some()
+            || (!append.with_paths && name.contains(['\\', '/', ':']))
+        {
+            return full;
+        }
+        append
+            .folders()
+            .into_iter()
+            .map(|dir| winpath::join(&self.abs(dir), file))
+            .find(|candidate| self.host.metadata(candidate).is_some_and(|m| !m.is_dir))
+            .unwrap_or(full)
     }
 
     /// Resolves a path against the current directories.

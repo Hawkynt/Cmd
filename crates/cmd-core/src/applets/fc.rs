@@ -203,7 +203,7 @@ pub fn fc<H: Host>(me: &mut Interpreter<H>, rest: &str, io: &Io) -> Flow {
     // fc.exe names the first file with its folder as typed and its name as it is spelled on disk,
     // the second in upper case (recorded; Wine keeps both as typed). The header comes before a
     // file that cannot be opened is reported.
-    let full1 = me.abs(name1);
+    let full1 = me.resolve_for_reading(name1);
     let on_disk = me.host.canonicalize(&full1).map(|p| winpath::file_name(&p).to_string());
     let typed_name = winpath::file_name(name1);
     let name1 = match on_disk {
@@ -217,7 +217,7 @@ pub fn fc<H: Host>(me: &mut Interpreter<H>, rest: &str, io: &Io) -> Flow {
     me.outln(io, &format!("Comparing files {name1} and {name2}"));
     let mut data = Vec::new();
     for name in [name1, name2] {
-        match me.host.read_file(&me.abs(name)) {
+        match me.host.read_file(&me.resolve_for_reading(name)) {
             Ok(bytes) => data.push(bytes),
             Err(_) => {
                 me.errln(io, &format!("FC: cannot open {} - No such file or folder", name.to_uppercase()));

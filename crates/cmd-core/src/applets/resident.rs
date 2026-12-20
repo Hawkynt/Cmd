@@ -17,8 +17,8 @@ pub struct Residents {
     /// `SMARTDRV` loaded, and whether hard disks cache writes (`/X` turns it off).
     pub smartdrv: Option<bool>,
     pub mscdex: bool,
-    /// `APPEND` loaded, and its data path (`None`: *No Append*).
-    pub append: Option<Option<String>>,
+    /// `APPEND` loaded, its data path and switches.
+    pub append: Option<AppendState>,
     /// `KEYB`: keyboard code and code page.
     pub keyboard: Option<(String, u32)>,
     /// `DOSKEY` loaded (COMMAND) and its macros, in definition order.
@@ -26,6 +26,33 @@ pub struct Residents {
     pub macros: Vec<(String, String)>,
     /// The console size `MODE` set, in columns and lines.
     pub console: Option<(u16, u16)>,
+}
+
+/// What `APPEND` was told: the data path and how far it reaches.
+#[derive(Clone, Debug)]
+pub struct AppendState {
+    /// The data path, upper case, `;`-separated (`None`: *No Append*).
+    pub path: Option<String>,
+    /// `/X:ON`: program lookup searches the data path too.
+    pub search_programs: bool,
+    /// `/PATH:ON` (the default): names with a drive or folder are looked for too.
+    pub with_paths: bool,
+}
+
+impl Default for AppendState {
+    fn default() -> Self {
+        AppendState { path: None, search_programs: false, with_paths: true }
+    }
+}
+
+impl AppendState {
+    /// The data path's folders, when there is a path.
+    pub fn folders(&self) -> Vec<&str> {
+        self.path
+            .as_deref()
+            .map(|p| p.split(';').map(str::trim).filter(|d| !d.is_empty()).collect())
+            .unwrap_or_default()
+    }
 }
 
 /// The keyboard codes MS-DOS 6.22's `KEYB` accepts (tried one by one in MS-DOS 6.22).
@@ -77,28 +104,38 @@ pub fn keyb<H: Host>(me: &mut Interpreter<H>, rest: &str, io: &Io) -> Flow {
     done(me, 0)
 }
 
-/// `APPEND [path[;path…] | ;] [/X[:ON|:OFF]] [/PATH:ON|OFF] [/E]`: the data path. The first call
-/// loads it (`/E` and `/X` only then); without a path it shows *APPEND=…* or *No Append*.
+/// `APPEND [path[;path…] | ;] [/X[:ON|:OFF]] [/PATH:ON|OFF] [/E]`: the data path, which files
+/// opened for reading are looked for in (spec §6, `Interpreter::resolve_for_reading`). The first
+/// call loads it (`/E` only then); without a path or switch it shows *APPEND=…* or *No Append*.
 pub fn append<H: Host>(me: &mut Interpreter<H>, rest: &str, io: &Io) -> Flow {
     let loading = me.residents.append.is_none();
     let mut path = None;
+    let (mut search_programs, mut with_paths) = (None, None);
     for arg in split_program_args(rest) {
         let upper = arg.to_ascii_uppercase();
-        if upper == "/E" && !loading {
-            me.errln(io, &format!("Invalid switch -  {arg}"));
-            return done(me, 1);
-        }
-        if !arg.starts_with('/') {
-            path = Some(upper);
+        match upper.as_str() {
+            "/E" if !loading => {
+                me.errln(io, &format!("Invalid switch -  {arg}"));
+                return done(me, 1);
+            }
+            "/X" | "/X:ON" => search_programs = Some(true),
+            "/X:OFF" => search_programs = Some(false),
+            "/PATH:ON" => with_paths = Some(true),
+            "/PATH:OFF" => with_paths = Some(false),
+            _ if !arg.starts_with('/') => path = Some(upper),
+            _ => {}
         }
     }
-    let current = me.residents.append.get_or_insert(None);
+    let switched = search_programs.is_some() || with_paths.is_some();
+    let current = me.residents.append.get_or_insert_with(AppendState::default);
+    current.search_programs = search_programs.unwrap_or(current.search_programs);
+    current.with_paths = with_paths.unwrap_or(current.with_paths);
     match path {
-        Some(p) if p == ";" => *current = None,
-        Some(p) => *current = Some(p),
-        None if loading => {}
+        Some(p) if p == ";" => current.path = None,
+        Some(p) => current.path = Some(p),
+        None if loading || switched => {}
         // The path goes to stdout, *No Append* to the console (recorded from MS-DOS 6.22).
-        None => match current.clone() {
+        None => match current.path.clone() {
             Some(p) => me.outln(io, &format!("APPEND={p}")),
             None => me.errln(io, "No Append"),
         },
