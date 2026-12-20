@@ -1650,10 +1650,14 @@ impl<H: Host> Interpreter<H> {
         winpath::absolutize(&self.cwd, |d| self.cwd_of(d), path)
     }
 
-    /// A variable, environment first, then the dynamic ones (`%CD%`, `%RANDOM%`, …).
+    /// A variable, environment first, then the dynamic ones (`%CD%`, `%RANDOM%`, …), which
+    /// COMMAND.COM does not have (`%ERRORLEVEL%` is empty there, recorded from MS-DOS 6.22).
     pub fn lookup(&self, name: &str) -> Option<String> {
         if let Some(v) = self.env.get(name) {
             return Some(v.to_string());
+        }
+        if self.dialect == Dialect::Command {
+            return None;
         }
         Some(match name.to_uppercase().as_str() {
             "CD" => self.cwd.clone(),

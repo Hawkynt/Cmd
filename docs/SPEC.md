@@ -33,7 +33,7 @@ changes beyond that is taken from COMMAND.COM's own source (MS-DOS 4.0, MIT, see
   no switches (*Syntax error*) and no nested FOR (*FOR cannot be nested*). A line with a syntax error
   is reported and skipped; the batch file goes on. ECHO ON shows the line as read.
 - `SET` stores the name in upper case, knows no `set "x=y"` quoting and clears a missing variable
-  silently; `CHOICE` takes MS-DOS 6's syntax (`/C[:]keys /N /S /T[:]c,nn text`).
+  silently; there are no dynamic variables (`%ERRORLEVEL%`, `%CD%`, `%RANDOM%`, … are undefined); `CHOICE` takes MS-DOS 6's syntax (`/C[:]keys /N /S /T[:]c,nn text`).
 
 ## 2. Ubiquitous language
 

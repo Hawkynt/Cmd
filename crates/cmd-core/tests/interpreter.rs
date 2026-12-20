@@ -1672,3 +1672,12 @@ fn mode_con_reports_the_code_page_chcp_selected() {
     i.run_line("mode con | find \"Code page\"");
     assert_eq!(host.stdout(), "    Code page:      850\n    Code page:      65001\n");
 }
+
+#[test]
+fn command_com_has_no_dynamic_variables() {
+    let host = given();
+    let dos = Options { dialect: Dialect::Command, extensions: false, ..Options::default() };
+    host.file("C:\\tools\\dyn.bat", "@echo off\necho [%errorlevel%] [%cd%] [%random%]\n");
+    interpreter(&host, dos).run_batch("C:\\tools\\dyn.bat", "dyn", "");
+    assert_eq!(host.stdout(), "[] [] []\n");
+}
