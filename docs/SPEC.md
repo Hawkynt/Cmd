@@ -24,7 +24,8 @@ changes beyond that is taken from COMMAND.COM's own source (MS-DOS 4.0, MIT, see
 - A bare `ECHO` prints `ECHO is off` / `ECHO is on` (no period); an unknown command prints
   `Bad command or file name` and leaves ERRORLEVEL alone.
 - Phase 2 is COMMAND.COM's: only `|`, `<`, `>`, `>>` are operators; `&`, `&&`, `||`, `(`, `)` and
-  `^` are plain text (`(echo x)` is a bad command). `IF [NOT] ERRORLEVEL n`, `IF [NOT] EXIST file`
+  `^` are plain text (`(echo x)` is a bad command), and so is a handle number: there are no `2>`
+  and `1>`, so `echo 1>x` writes `1` to `x` and `echo 2>nul` prints nothing. `IF [NOT] ERRORLEVEL n`, `IF [NOT] EXIST file`
   (files and devices; a directory does not exist) and `IF [NOT] s1==s2` with COMMAND.COM's own
   comparison (`TBATCH2.ASM`): the first string runs to a delimiter, anything up to the next `==` is
   passed over, the second string runs to a delimiter, quotes mean nothing and case counts; no ELSE,
