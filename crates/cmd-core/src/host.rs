@@ -484,6 +484,11 @@ pub trait Host {
     fn sleep(&mut self, _milliseconds: u64) {}
 
     fn now(&self) -> LocalTime;
+    /// Sets the system clock to a local time (`DATE`, `TIME`). `PermissionDenied` when the
+    /// process may not.
+    fn set_clock(&mut self, _time: LocalTime) -> io::Result<()> {
+        Err(io::ErrorKind::PermissionDenied.into())
+    }
     fn random(&mut self) -> u32;
     /// The state of a drive; a medium that is not mounted may get mounted to answer (`X:`, `CD`).
     fn drive_state(&mut self, drive: char) -> DriveState {

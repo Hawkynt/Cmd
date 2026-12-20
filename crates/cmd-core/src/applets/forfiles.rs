@@ -42,7 +42,8 @@ pub fn forfiles<H: Host>(me: &mut Interpreter<H>, rest: &str, io: &Io) -> Flow {
             Some("S") => recurse = true,
             Some("D") => {
                 let today = day_number(&me.host.now());
-                match value(&mut args).and_then(|v| parse_date_filter(&v, today)) {
+                let order = me.date_order();
+                match value(&mut args).and_then(|v| parse_date_filter(&v, today, order)) {
                     Some(f) => filter = Some(f),
                     None => return invalid(me, io, &arg),
                 }
@@ -78,7 +79,7 @@ pub fn forfiles<H: Host>(me: &mut Interpreter<H>, rest: &str, io: &Io) -> Flow {
     me.outln(io, "");
     let (saved_cwd, saved_errorlevel) = (me.cwd().to_string(), me.errorlevel);
     for f in &found {
-        let line = substitute(&command, f);
+        let line = substitute(&command, f, |t| me.short_date(t));
         let ext = me.extensions;
         let (name, args) = crate::parse::split_command(&line, |n| crate::builtins::is_builtin(n, ext));
         if name.is_empty() {
@@ -122,9 +123,10 @@ fn collect<H: Host>(me: &Interpreter<H>, dir: &str, relative: &str, mask: &str, 
 
 /// `@file`, `@fname`, `@ext`, `@path`, `@relpath`, `@isdir`, `@fsize`, `@fdate`, `@ftime` (any
 /// case) and `0xHH` characters in the command.
-fn substitute(command: &str, f: &Found) -> String {
+/// `short_date` spells `@fdate` when `CMD_DATE_FORMAT` is set.
+fn substitute(command: &str, f: &Found, short_date: impl Fn(&LocalTime) -> Option<String>) -> String {
     let (stem, ext) = winpath::split_ext(&f.name);
-    let date = f.info.modified.as_ref().map(us_date).unwrap_or_default();
+    let date = f.info.modified.as_ref().map(|t| short_date(t).unwrap_or_else(|| us_date(t))).unwrap_or_default();
     let time = f.info.modified.as_ref().map(us_time).unwrap_or_default();
     let vars: [(&str, String); 9] = [
         ("@relpath", format!("\"{}\"", f.relative)),
@@ -162,8 +164,9 @@ fn substitute(command: &str, f: &Found) -> String {
     out
 }
 
-/// `+days`/`-days` from today, or `+MM/dd/yyyy`/`-MM/dd/yyyy` (no sign: `+`).
-fn parse_date_filter(text: &str, today: i64) -> Option<DateFilter> {
+/// `+days`/`-days` from today, or `+MM/dd/yyyy`/`-MM/dd/yyyy` (no sign: `+`; the day, month and
+/// year in the order `CMD_DATE_FORMAT` gives, spec §8).
+fn parse_date_filter(text: &str, today: i64, order: crate::clock::DateOrder) -> Option<DateFilter> {
     let (from, body) = match text.chars().next()? {
         '+' => (true, &text[1..]),
         '-' => (false, &text[1..]),
@@ -171,7 +174,12 @@ fn parse_date_filter(text: &str, today: i64) -> Option<DateFilter> {
     };
     let day = if body.contains('/') {
         let parts: Vec<&str> = body.split('/').collect();
-        let [m, d, y] = parts.as_slice() else { return None };
+        let [a, b, c] = parts.as_slice() else { return None };
+        let (m, d, y) = match order {
+            crate::clock::DateOrder::MonthDayYear => (a, b, c),
+            crate::clock::DateOrder::DayMonthYear => (b, a, c),
+            crate::clock::DateOrder::YearMonthDay => (b, c, a),
+        };
         let (m, d, y) = (m.parse().ok()?, d.parse().ok()?, y.parse().ok()?);
         if !(1..=12).contains(&m) || !(1..=31).contains(&d) {
             return None;
@@ -233,25 +241,26 @@ mod tests {
     fn variables_are_quoted_and_hex_codes_become_characters() {
         let f = found("a.txt", false, 3);
         assert_eq!(
-            substitute("cmd /c echo @file @fname @ext @isdir @fsize", &f),
+            substitute("cmd /c echo @file @fname @ext @isdir @fsize", &f, |_| None),
             "cmd /c echo \"a.txt\" \"a\" \"txt\" FALSE 3"
         );
-        assert_eq!(substitute("0x41 0x22q0x22 @FILE @path", &f), "A \"q\" \"a.txt\" \"C:\\ff\\a.txt\"");
-        assert_eq!(substitute("@relpath @ext", &found("noext", true, 9)), "\".\\noext\" \"\"");
-        assert_eq!(substitute("@isdir @fsize 0xZZ", &found("d", true, 9)), "TRUE 0 0xZZ");
+        assert_eq!(substitute("0x41 0x22q0x22 @FILE @path", &f, |_| None), "A \"q\" \"a.txt\" \"C:\\ff\\a.txt\"");
+        assert_eq!(substitute("@relpath @ext", &found("noext", true, 9), |_| None), "\".\\noext\" \"\"");
+        assert_eq!(substitute("@isdir @fsize 0xZZ", &found("d", true, 9), |_| None), "TRUE 0 0xZZ");
     }
 
     #[test]
     fn dates_count_days_both_ways() {
+        const US: crate::clock::DateOrder = crate::clock::DateOrder::MonthDayYear;
         let today = days_from_civil(2026, 12, 7);
         assert_eq!(days_from_civil(1970, 1, 1), 0);
-        assert!(matches!(parse_date_filter("-0", today), Some(DateFilter::Until(d)) if d == today));
-        assert!(matches!(parse_date_filter("+3", today), Some(DateFilter::From(d)) if d == today + 3));
+        assert!(matches!(parse_date_filter("-0", today, US), Some(DateFilter::Until(d)) if d == today));
+        assert!(matches!(parse_date_filter("+3", today, US), Some(DateFilter::From(d)) if d == today + 3));
         assert!(
-            matches!(parse_date_filter("+01/01/2100", today), Some(DateFilter::From(d)) if d == days_from_civil(2100, 1, 1))
+            matches!(parse_date_filter("+01/01/2100", today, US), Some(DateFilter::From(d)) if d == days_from_civil(2100, 1, 1))
         );
-        assert!(parse_date_filter("13/01/2000", today).is_none());
-        assert!(parse_date_filter("x", today).is_none());
+        assert!(parse_date_filter("13/01/2000", today, US).is_none());
+        assert!(parse_date_filter("x", today, US).is_none());
     }
 
     #[test]

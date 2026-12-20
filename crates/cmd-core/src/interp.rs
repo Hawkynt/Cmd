@@ -1642,15 +1642,38 @@ impl<H: Host> Interpreter<H> {
         })
     }
 
+    /// Today as `%DATE%`, `DATE /T` and `$D` show it: `Sun 12/20/2026`, or as `CMD_DATE_FORMAT`
+    /// spells it (spec §8).
     pub(crate) fn date_string(&self) -> String {
         let t = self.host.now();
-        const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-        format!("{} {:02}/{:02}/{:04}", DAYS[(t.weekday % 7) as usize], t.month, t.day, t.year)
+        match self.env.get("CMD_DATE_FORMAT").filter(|f| !f.is_empty()) {
+            Some(f) => crate::clock::format(f, &t),
+            None => crate::clock::format("ddd MM/dd/yyyy", &t),
+        }
     }
 
+    /// The time as `%TIME%`, `TIME` and `$T` show it: ` 9:05:07.42`, or as `CMD_TIME_FORMAT`
+    /// spells it.
     pub(crate) fn time_string(&self) -> String {
         let t = self.host.now();
-        format!("{:2}:{:02}:{:02}.{:02}", t.hour, t.minute, t.second, t.centisecond)
+        match self.env.get("CMD_TIME_FORMAT").filter(|f| !f.is_empty()) {
+            Some(f) => crate::clock::format(f, &t),
+            None => crate::clock::format("H:mm:ss.cc", &t),
+        }
+    }
+
+    /// A file's date as DIR and FORFILES' `@fdate` show it when `CMD_DATE_FORMAT` is set: that
+    /// pattern without the weekday. `None` for the US default, which each command spells itself.
+    pub(crate) fn short_date(&self, t: &crate::host::LocalTime) -> Option<String> {
+        let pattern = self.env.get("CMD_DATE_FORMAT").filter(|f| !f.is_empty())?;
+        let short = pattern.replace("ddd ", "").replace("ddd", "");
+        Some(crate::clock::format(short.trim(), t))
+    }
+
+    /// The date order the DATE prompt names and reads: `mm-dd-yy`, or the order of the day, month
+    /// and year in `CMD_DATE_FORMAT`.
+    pub(crate) fn date_order(&self) -> crate::clock::DateOrder {
+        crate::clock::DateOrder::of(self.env.get("CMD_DATE_FORMAT").unwrap_or("MM/dd/yyyy"))
     }
 
     /// What `VER` and `$V` show: the host's operating system in the shape scripts parse, cmd's

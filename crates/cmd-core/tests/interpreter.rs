@@ -48,6 +48,9 @@ struct World {
     started: Vec<(String, Option<String>)>,
     /// The saved registry, as `.reg` text.
     registry: Option<String>,
+    /// The clock may be set, and the times it was set to.
+    may_set_clock: bool,
+    clock_set: Vec<LocalTime>,
     /// What `volume` reports for every drive.
     volume: Option<VolumeInfo>,
     /// Programs fail to start with this (`Other` as an OS error).
@@ -263,6 +266,14 @@ impl Host for FakeHost {
             .into_iter()
             .map(|letter| DriveInfo { letter, kind: DriveKind::Fixed, state: DriveState::Ready })
             .collect()
+    }
+    fn set_clock(&mut self, time: LocalTime) -> io::Result<()> {
+        let mut w = self.0.borrow_mut();
+        if !w.may_set_clock {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        w.clock_set.push(time);
+        Ok(())
     }
     fn volume(&mut self, _drive: char) -> Option<VolumeInfo> {
         self.0.borrow().volume.clone()
@@ -1526,4 +1537,64 @@ fn dir_p_pauses_after_a_screenful_on_the_console() {
     i.run_line("dir /w /p pdir");
     let out = host.stdout();
     assert_eq!(out.matches("Press any key to continue . . . \n").count(), 1, "{out}");
+}
+
+// ------------------------------------------------------------------ DATE and TIME (spec §6)
+
+#[test]
+fn setting_the_clock_needs_the_privilege() {
+    let host = given();
+    let mut i = interpreter(&host, Options::default());
+    assert_eq!(i.run_line("date 12-24-2026"), 1);
+    assert_eq!(host.stderr(), "A required privilege is not held by the client.\n");
+    host.0.borrow_mut().may_set_clock = true;
+    assert_eq!(i.run_line("time 10:30"), 0);
+    assert_eq!(i.run_line("date 12/24/26"), 0);
+    let w = host.0.borrow();
+    assert_eq!((w.clock_set[0].hour, w.clock_set[0].minute, w.clock_set[0].second), (10, 30, 0));
+    assert_eq!((w.clock_set[1].year, w.clock_set[1].month, w.clock_set[1].day), (2026, 12, 24));
+}
+
+#[test]
+fn a_refused_date_is_asked_for_again() {
+    let host = given();
+    host.0.borrow_mut().may_set_clock = true;
+    let mut i = interpreter(&host, Options::default());
+    i.run_line("(echo 99-99-99& echo 01-02-2027)| date");
+    assert_eq!(
+        host.stdout(),
+        "The current date is: Sun 12/06/2026 \nEnter the new date: (mm-dd-yy) \n\
+         The system cannot accept the date entered.\nEnter the new date: (mm-dd-yy) \n"
+    );
+    assert_eq!(host.0.borrow().clock_set[0].month, 1);
+}
+
+#[test]
+fn one_date_format_setting_for_everything() {
+    let host = given();
+    let env = Environment::from_pairs([("CMD_DATE_FORMAT", "dd.MM.yyyy"), ("CMD_TIME_FORMAT", "HH:mm:ss")]);
+    let mut i = Interpreter::new(host.clone(), env, "C:\\work", Options { echo: false, ..Options::default() });
+    i.run_line("echo %DATE% %TIME%");
+    i.run_line("date /t");
+    i.run_line("echo.|date");
+    assert_eq!(
+        host.stdout(),
+        "06.12.2026 09:05:07\n06.12.2026 \nThe current date is: 06.12.2026 \nEnter the new date: (dd-mm-yy) \n"
+    );
+}
+
+#[test]
+fn command_uses_ms_dos_texts_for_date_and_time() {
+    let host = given();
+    let dos = Options { dialect: Dialect::Command, extensions: false, ..Options::default() };
+    let mut i = interpreter(&host, dos);
+    i.run_line("ECHO.|DATE");
+    i.run_line("ECHO.|TIME");
+    i.run_line("DATE 99-99-99 <NUL");
+    assert_eq!(
+        host.stdout(),
+        "Current date is Sun 12-06-2026\nEnter new date (mm-dd-yy): \n\
+         Current time is 9:05:07.42a\nEnter new time: \n\
+         Invalid date\nEnter new date (mm-dd-yy): "
+    );
 }

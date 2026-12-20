@@ -123,6 +123,85 @@ impl<H: Host> Interpreter<H> {
         Some(flow)
     }
 
+    /// `DATE [/T | date]` and `TIME [/T | time]`: show the clock, ask for a new value, set it
+    /// (spec §6).
+    fn cmd_date_time(&mut self, rest: &str, io: &Io, date: bool) -> Flow {
+        let arg = rest.trim_matches(|c: char| is_delim(c));
+        let dos = self.dialect == Dialect::Command;
+        let now = self.host.now();
+        if !dos && arg.eq_ignore_ascii_case("/t") {
+            let shown = if date {
+                format!("{} ", self.date_string())
+            } else {
+                match self.env.get("CMD_TIME_FORMAT").filter(|f| !f.is_empty()) {
+                    Some(_) => crate::clock::format("HH:mm", &now),
+                    None => crate::clock::format("hh:mm tt", &now),
+                }
+            };
+            self.outln(io, &shown);
+            return self.ok();
+        }
+        let order = self.date_order();
+        let (current, prompt, refused) = match (dos, date) {
+            (false, true) => (
+                format!("The current date is: {} ", self.date_string()),
+                format!("Enter the new date: ({}) ", order.hint()),
+                "The system cannot accept the date entered.",
+            ),
+            (false, false) => (
+                format!("The current time is: {}", self.time_string()),
+                "Enter the new time: ".to_string(),
+                "The system cannot accept the time entered.",
+            ),
+            // MS-DOS's texts (COMMAND.SKL, messages 1032-1037; 1031/1035 for a refusal).
+            (true, true) => (
+                format!("Current date is {}", crate::clock::format("ddd MM-dd-yyyy", &now)),
+                format!("Enter new date ({}): ", order.hint()),
+                "Invalid date",
+            ),
+            (true, false) => {
+                let half = if now.hour < 12 { "a" } else { "p" };
+                (
+                    format!("Current time is {}{half}", crate::clock::format("h:mm:ss.cc", &now)),
+                    "Enter new time: ".to_string(),
+                    "Invalid time",
+                )
+            }
+        };
+        let mut typed = (!arg.is_empty()).then(|| arg.to_string());
+        if typed.is_none() {
+            self.outln(io, &current);
+        }
+        loop {
+            if let Some(text) = typed.take() {
+                let parsed =
+                    if date { order.parse(&text, &self.host.now()) } else { crate::clock::parse_time(&text, &now) };
+                match parsed {
+                    Some(t) => {
+                        if self.host.set_clock(t).is_err() {
+                            return self.fail(io, "A required privilege is not held by the client.");
+                        }
+                        return self.ok();
+                    }
+                    // cmd.exe says so on stdout and asks again.
+                    None => self.outln(io, refused),
+                }
+            }
+            self.out(io, &prompt);
+            let console = matches!(io.stdin, crate::host::Source::Console);
+            let Some(line) = self.read_line(io) else {
+                return self.fail(io, "");
+            };
+            if !console {
+                self.outln(io, "");
+            }
+            if line.trim().is_empty() {
+                return self.ok();
+            }
+            typed = Some(line);
+        }
+    }
+
     /// `command /?`: the command's usage instead of running it.
     pub(crate) fn show_help(&mut self, name: &str, io: &Io) -> Flow {
         match crate::help::text(name, self.dialect) {
@@ -274,24 +353,8 @@ impl<H: Host> Interpreter<H> {
                 self.outln(io, "");
                 self.ok()
             }
-            "DATE" => {
-                let d = self.date_string();
-                if rest.trim().eq_ignore_ascii_case("/t") {
-                    self.outln(io, &d);
-                } else {
-                    self.outln(io, &format!("The current date is: {d}"));
-                }
-                self.ok()
-            }
-            "TIME" => {
-                let t = self.time_string();
-                if rest.trim().eq_ignore_ascii_case("/t") {
-                    self.outln(io, &t[..5]);
-                } else {
-                    self.outln(io, &format!("The current time is: {t}"));
-                }
-                self.ok()
-            }
+            "DATE" => self.cmd_date_time(rest, io, true),
+            "TIME" => self.cmd_date_time(rest, io, false),
             "START" => self.cmd_start(rest, io),
             // Parsed by phase 2; reaching here means the line was e.g. `if` alone.
             "IF" | "FOR" => self.fail(io, "The syntax of the command is incorrect."),
@@ -1071,14 +1134,24 @@ impl<H: Host> Interpreter<H> {
                 }
             } else {
                 for e in &shown {
-                    let stamp = e.info.modified.map(|t| {
-                        let (h, ampm) = match t.hour {
-                            0 => (12, "AM"),
-                            1..=11 => (t.hour, "AM"),
-                            12 => (12, "PM"),
-                            h => (h - 12, "PM"),
+                    let configured = e.info.modified.and_then(|t| {
+                        let time = if self.env.get("CMD_TIME_FORMAT").is_some_and(|f| !f.is_empty()) {
+                            crate::clock::format("HH:mm", &t)
+                        } else {
+                            crate::clock::format("hh:mm tt", &t)
                         };
-                        format!("{:02}/{:02}/{:04}  {:02}:{:02} {ampm}", t.month, t.day, t.year, h, t.minute)
+                        self.short_date(&t).map(|d| format!("{d:<10}  {time:<8}"))
+                    });
+                    let stamp = configured.or_else(|| {
+                        e.info.modified.map(|t| {
+                            let (h, ampm) = match t.hour {
+                                0 => (12, "AM"),
+                                1..=11 => (t.hour, "AM"),
+                                12 => (12, "PM"),
+                                h => (h - 12, "PM"),
+                            };
+                            format!("{:02}/{:02}/{:04}  {:02}:{:02} {ampm}", t.month, t.day, t.year, h, t.minute)
+                        })
                     });
                     let stamp = stamp.unwrap_or_else(|| " ".repeat(20));
                     let size = if e.info.is_dir {

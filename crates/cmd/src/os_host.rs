@@ -431,6 +431,29 @@ impl Host for OsHost {
         local_time(Local::now())
     }
 
+    fn set_clock(&mut self, t: LocalTime) -> io::Result<()> {
+        use chrono::TimeZone;
+        let when = Local
+            .with_ymd_and_hms(t.year, t.month, t.day, t.hour, t.minute, t.second)
+            .earliest()
+            .ok_or(io::ErrorKind::InvalidInput)?;
+        #[cfg(unix)]
+        {
+            let spec =
+                libc::timespec { tv_sec: when.timestamp() as libc::time_t, tv_nsec: (t.centisecond * 10_000_000) as _ };
+            // SAFETY: clock_settime reads a timespec the call owns.
+            if unsafe { libc::clock_settime(libc::CLOCK_REALTIME, &spec) } != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = when;
+            Err(io::ErrorKind::PermissionDenied.into())
+        }
+    }
+
     fn random(&mut self) -> u32 {
         self.rng ^= self.rng << 13;
         self.rng ^= self.rng >> 7;
