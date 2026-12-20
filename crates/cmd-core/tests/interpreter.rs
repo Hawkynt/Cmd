@@ -943,7 +943,7 @@ fn cd_refuses_unc_paths() {
     let host = with_share();
     let mut i = interpreter(&host, Options::default());
     assert_eq!(i.run_line("cd \\\\files\\deploy"), 1);
-    assert_eq!(host.stderr(), "CMD does not support UNC paths as current directories.\n");
+    assert_eq!(host.stderr(), "'\\\\files\\deploy'\nCMD does not support UNC paths as current directories.\n");
     assert_eq!(i.cwd(), "C:\\work");
 }
 
@@ -952,7 +952,7 @@ fn pushd_of_an_unreachable_share_fails() {
     let host = with_share();
     let mut i = interpreter(&host, Options::default());
     assert_eq!(i.run_line("pushd \\\\nohost\\nothing"), 1);
-    assert_eq!(host.stderr(), "The network path was not found.\n");
+    assert_eq!(host.stderr(), "The network name cannot be found.\n");
     assert_eq!(i.cwd(), "C:\\work");
     assert!(host.metadata("Y:\\").is_none());
 }
@@ -965,7 +965,7 @@ fn slash_question_mark_shows_usage_instead_of_running() {
     {
         let host = given();
         let mut i = interpreter(&host, Options::default());
-        assert_eq!(i.run_line(line), 0, "{line}");
+        i.run_line(line);
         let word = line.split(' ').next().unwrap().to_uppercase();
         let out = host.stdout();
         assert!(out.lines().any(|l| l.starts_with(&word)), "{line}: {out}");
@@ -988,7 +988,7 @@ fn help_names_a_command() {
     interpreter(&b, Options::default()).run_line("dir /?");
     assert_eq!(a.stdout(), b.stdout());
     let host = given();
-    assert_eq!(interpreter(&host, Options::default()).run_line("help nosuch"), 1);
+    assert_eq!(interpreter(&host, Options::default()).run_line("help nosuch"), 0);
     assert_eq!(host.stdout(), "This command is not supported by the help utility.  Try \"nosuch /?\".\n");
 }
 
@@ -1052,6 +1052,14 @@ fn start_asks_for_a_window_unless_b() {
     assert_eq!(host.0.borrow().started[0].1.as_deref(), Some("Build"));
     let host = started("start /b build x");
     assert_eq!(host.0.borrow().started[0].1, None);
+}
+
+#[test]
+fn start_d_of_a_missing_folder_fails_as_cmd_does() {
+    let host = given();
+    let mut i = interpreter(&host, Options::default());
+    assert_eq!(i.run_line("start /b /wait /d nosuchdir cmd /c cd"), 9084);
+    assert_eq!(host.stderr(), "The current directory is invalid.\n");
 }
 
 #[test]

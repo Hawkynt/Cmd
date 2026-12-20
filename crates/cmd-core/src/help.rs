@@ -44,6 +44,9 @@ pub fn index(dialect: Dialect, known: impl Fn(&str) -> bool) -> String {
     for (name, summary) in lines {
         out.push_str(&format!("{name:<14} {}\n", wrap(summary, 15, 79).trim_start()));
     }
+    if dialect == Dialect::Cmd {
+        out.push_str("\nFor more information on tools see the command-line reference in the online help.\n");
+    }
     out
 }
 
@@ -54,7 +57,7 @@ pub fn names() -> impl Iterator<Item = &'static str> {
 
 fn render(u: &Usage, dialect: Dialect) -> String {
     let (indent, column) = match dialect {
-        Dialect::Cmd => (2, 13),
+        Dialect::Cmd => (2, 14),
         Dialect::Command => (2, 10),
     };
     let mut out = String::new();
@@ -875,7 +878,7 @@ mod tests {
     fn command_uses_the_narrower_layout() {
         let cmd = text("find", Dialect::Cmd).unwrap();
         let dos = text("find", Dialect::Command).unwrap();
-        assert!(cmd.contains("\n  /V         Shows"));
+        assert!(cmd.contains("\n  /V          Shows"));
         assert!(dos.contains("\n  /V      Shows"));
     }
 }

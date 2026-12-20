@@ -532,6 +532,7 @@ impl<H: Host> Interpreter<H> {
         }
         let target = self.abs(&r);
         if winpath::split_unc(&target).is_some() {
+            self.errln(io, &format!("'{r}'"));
             return self.fail(io, "CMD does not support UNC paths as current directories.");
         }
         if winpath::drive_of(&target).is_some_and(|d| !self.drive_usable(d, io)) {
@@ -570,7 +571,7 @@ impl<H: Host> Interpreter<H> {
             let unc = format!("\\\\{server}\\{share}");
             let rest = rest.to_string();
             if self.host.map_share(letter, Some(&unc)).is_err() {
-                return self.fail(io, "The network path was not found.");
+                return self.fail(io, "The network name cannot be found.");
             }
             mapped = Some(letter);
             target = winpath::normalize(&format!("{letter}:\\{rest}"));
@@ -1144,7 +1145,11 @@ impl<H: Host> Interpreter<H> {
             Some(d) => {
                 let d = self.abs(&d);
                 if !self.host.metadata(&d).is_some_and(|m| m.is_dir) {
-                    return self.fail(io, "The system cannot find the file specified.");
+                    // Recorded from cmd.exe, ERRORLEVEL included.
+                    self.errln(io, "The current directory is invalid.");
+                    self.errorlevel = 9084;
+                    self.last_code = 9084;
+                    return Flow::Next;
                 }
                 d
             }

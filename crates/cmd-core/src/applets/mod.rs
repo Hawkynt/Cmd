@@ -107,17 +107,18 @@ fn help<H: Host>(me: &mut Interpreter<H>, rest: &str, io: &Io) -> Flow {
         for line in index.lines() {
             me.outln(io, line);
         }
-        return done(me, 0);
+        // help.exe ends with 1 after a usage, and 0 after it declined a name.
+        return done(me, 1);
     };
     let known = crate::builtins::is_builtin(name, me.extensions) || lookup::<H>(name, me.dialect).is_some();
     if known && let Some(text) = crate::help::text(name, me.dialect) {
         for line in text.lines() {
             me.outln(io, line);
         }
-        return done(me, 0);
+        return done(me, 1);
     }
     me.outln(io, &format!("This command is not supported by the help utility.  Try \"{name} /?\"."));
-    done(me, 1)
+    done(me, 0)
 }
 
 /// `LH [/L:…] [/S] program args`: runs the program; there is no upper memory to load it into.

@@ -1203,7 +1203,10 @@ impl<H: Host> Interpreter<H> {
             if self.dialect == Dialect::Command || !found.as_deref().is_some_and(windows_ext) {
                 let name = winpath::file_name(&bare).to_string();
                 if crate::help::asks_for_help(rest) && !name.to_ascii_uppercase().starts_with("SMARTDRV") {
-                    return self.show_help(&name, io);
+                    // A tool's usage sets ERRORLEVEL 0; a built-in's leaves it alone.
+                    let flow = self.show_help(&name, io);
+                    self.errorlevel = self.last_code;
+                    return flow;
                 }
                 return applet(self, rest, io);
             }
