@@ -39,6 +39,9 @@ struct World {
     interactive: bool,
     /// The console's (columns, rows) when it is a terminal.
     console: Option<(u16, u16)>,
+    /// UNC shares (`\\SERVER\SHARE`, upper case) that can be reached; their files are stored
+    /// under that prefix.
+    shares: Vec<String>,
 }
 
 #[derive(Clone, Default)]
@@ -213,6 +216,50 @@ impl Host for FakeHost {
     }
     fn random(&mut self) -> u32 {
         4
+    }
+    fn drives(&self) -> Vec<DriveInfo> {
+        let mut letters: Vec<char> = self
+            .0
+            .borrow()
+            .files
+            .keys()
+            .filter_map(|k| k.strip_suffix(":\\"))
+            .filter_map(|k| k.chars().next())
+            .collect();
+        letters.dedup();
+        letters
+            .into_iter()
+            .map(|letter| DriveInfo { letter, kind: DriveKind::Fixed, state: DriveState::Ready })
+            .collect()
+    }
+    fn map_share(&mut self, drive: char, share: Option<&str>) -> io::Result<()> {
+        let mut w = self.0.borrow_mut();
+        let root = format!("{drive}:\\");
+        match share {
+            Some(share) => {
+                let share = share.to_uppercase();
+                if w.files.contains_key(&root) {
+                    return Err(io::ErrorKind::AlreadyExists.into());
+                }
+                if !w.shares.contains(&share) {
+                    return Err(io::ErrorKind::NotFound.into());
+                }
+                let copies: Vec<_> = w
+                    .files
+                    .iter()
+                    .filter_map(|(k, (spelled, data))| {
+                        let rest = k.strip_prefix(&share)?;
+                        let rest = rest.trim_start_matches('\\');
+                        let spelled_rest = spelled[spelled.len() - rest.len()..].to_string();
+                        Some((format!("{root}{rest}"), (format!("{root}{spelled_rest}"), data.clone())))
+                    })
+                    .collect();
+                w.files.insert(root.clone(), (root, None));
+                w.files.extend(copies);
+            }
+            None => w.files.retain(|k, _| !k.starts_with(&root)),
+        }
+        Ok(())
     }
     fn drive_state(&mut self, drive: char) -> DriveState {
         if self.0.borrow().not_ready.contains(&drive.to_ascii_uppercase()) {
@@ -834,4 +881,68 @@ fn more_does_not_page_into_a_file() {
     let out = host.read_file("C:\\work\\out.txt").unwrap();
     assert_eq!(String::from_utf8(out).unwrap().replace("\r\n", "\n"), lines(1..=12));
     assert!(!host.stdout().contains(PROMPT));
+}
+
+// ------------------------------------------------------------------ PUSHD with UNC paths (spec §5)
+
+/// `\\files\deploy` can be reached and holds `setup.bat`.
+fn with_share() -> FakeHost {
+    let host = given();
+    host.0.borrow_mut().shares.push("\\\\FILES\\DEPLOY".into());
+    host.file("\\\\files\\deploy\\setup.bat", "@echo off\r\n");
+    host.dir("\\\\files\\deploy\\sub");
+    host
+}
+
+#[test]
+fn pushd_puts_a_share_on_a_free_drive_letter() {
+    let host = with_share();
+    let mut i = interpreter(&host, Options::default());
+    assert_eq!(i.run_line("pushd \\\\files\\deploy"), 0);
+    assert_eq!(i.cwd(), "Y:\\");
+    i.run_line("dir /b");
+    assert_eq!(host.stdout(), "setup.bat\nsub\n");
+}
+
+#[test]
+fn popd_takes_the_share_off_again() {
+    let host = with_share();
+    let mut i = interpreter(&host, Options::default());
+    i.run_line("pushd \\\\files\\deploy");
+    i.run_line("popd");
+    assert_eq!(i.cwd(), "C:\\work");
+    assert!(host.metadata("Y:\\").is_none());
+}
+
+#[test]
+fn nested_pushds_count_down() {
+    let host = with_share();
+    let mut i = interpreter(&host, Options::default());
+    i.run_line("pushd \\\\files\\deploy");
+    i.run_line("pushd \\\\files\\deploy\\sub");
+    assert_eq!(i.cwd(), "X:\\sub");
+    i.run_line("popd");
+    assert!(host.metadata("X:\\").is_none());
+    assert_eq!(i.cwd(), "Y:\\");
+    i.run_line("popd");
+    assert!(host.metadata("Y:\\").is_none());
+}
+
+#[test]
+fn cd_refuses_unc_paths() {
+    let host = with_share();
+    let mut i = interpreter(&host, Options::default());
+    assert_eq!(i.run_line("cd \\\\files\\deploy"), 1);
+    assert_eq!(host.stderr(), "CMD does not support UNC paths as current directories.\n");
+    assert_eq!(i.cwd(), "C:\\work");
+}
+
+#[test]
+fn pushd_of_an_unreachable_share_fails() {
+    let host = with_share();
+    let mut i = interpreter(&host, Options::default());
+    assert_eq!(i.run_line("pushd \\\\nohost\\nothing"), 1);
+    assert_eq!(host.stderr(), "The network path was not found.\n");
+    assert_eq!(i.cwd(), "C:\\work");
+    assert!(host.metadata("Y:\\").is_none());
 }

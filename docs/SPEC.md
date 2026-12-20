@@ -279,7 +279,7 @@ interpreter (`COMSPEC`). A tool named by a path that does not exist (`C:\DOS\SMA
 | `FOR` | ✅ | Plain, `/D`, `/R`, `/L`, `/F` (`eol skip delims tokens usebackq`, strings, files, command output). |
 | `GOTO`, `CALL`, `SHIFT`, `EXIT` | ✅ | `SHIFT /n`. |
 | `REM`, `::` | ✅ | |
-| `CD`/`CHDIR`, `PUSHD`, `POPD`, `X:` | ✅ | One current directory per drive. A missing drive reports *The system cannot find the drive specified.*, a drive that is not ready *The device is not ready.* (ERRORLEVEL 1); COMMAND reports both as DOS did, *Invalid drive specification* and the critical-error prompt *Not ready reading drive A* / *Abort, Retry, Fail?* (`R` tries again, `A` and `F` give up). ⚠️ `PUSHD` of a UNC path does not map a drive. |
+| `CD`/`CHDIR`, `PUSHD`, `POPD`, `X:` | ✅ | One current directory per drive. A missing drive reports *The system cannot find the drive specified.*, a drive that is not ready *The device is not ready.* (ERRORLEVEL 1); COMMAND reports both as DOS did, *Invalid drive specification* and the critical-error prompt *Not ready reading drive A* / *Abort, Retry, Fail?* (`R` tries again, `A` and `F` give up). `PUSHD \\server\share[\dir]` puts the share on the first free letter counting down from `Y:` (cmd.exe starts at `Z:`, which is the host's root here) and changes to it; the `POPD` that leaves it takes the letter off again. An unreachable share reports *The network path was not found.*, `CD` of a UNC path *CMD does not support UNC paths as current directories.* (ERRORLEVEL 1 both). |
 | `MD`/`MKDIR`, `RD`/`RMDIR` | ✅ | `MD` creates intermediate directories; `RD /S /Q`. |
 | `DEL`/`ERASE` | ✅ | `/S /Q`; asks before `*`; a miss does not set ERRORLEVEL. ⚠️ `/A`, `/P` ignored. |
 | `COPY` | ⚠️ | Files, wildcards, `a+b` concatenation. `/A` `/B` text modes ignored. |
@@ -402,6 +402,14 @@ other dialect the name falls through to program lookup like any unknown command.
   takes it, so quotes and backslashes survive. For a native program, an argument that is an absolute path on a mapped drive is
   translated to the host path; a relative one containing `\` is translated when it names something
   that exists. Everything else is passed unchanged.
+- **UNC paths.** `\\server\share\…` is a path like any other: `DIR`, `TYPE`, redirections and
+  `PUSHD` reach it. On Windows the system resolves it; on Unix the share's folder is, in this order,
+  the one `CMD_UNC` names (`CMD_UNC=\\server\share=/mnt/share;…`, compared case-insensitively),
+  the mount point of a CIFS mount of `//server/share`, or GVFS's
+  `/run/user/<uid>/gvfs/smb-share:server=…,share=…`, which `gio mount smb://server/share` is asked
+  to create when it is missing (without a terminal, so a share that needs a password is
+  unreachable rather than asking). A share found is remembered for the session, and so is one
+  `gio` could not mount. `..` stops at the share as it stops at a drive's root.
 - **Wildcards for native programs.** A Windows program expands `*` and `?` in its own arguments; a
   Unix program expects the shell to. So when the host starts a *native program* (not a batch file,
   applet, built-in, or a `.exe`/`.com` run through `CMD_EXE_RUNNER`), an argument that holds `*` or

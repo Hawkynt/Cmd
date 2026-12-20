@@ -136,6 +136,14 @@ impl<H: Host> Interpreter<H> {
             "POPD" => {
                 if let Some(dir) = self.dir_stack.pop() {
                     self.set_cwd(&dir);
+                    let depth = self.dir_stack.len() + 1;
+                    while let Some(&(at, drive)) = self.pushd_shares.last() {
+                        if at < depth {
+                            break;
+                        }
+                        self.pushd_shares.pop();
+                        let _ = self.host.map_share(drive, None);
+                    }
                 }
                 self.ok()
             }
@@ -501,6 +509,9 @@ impl<H: Host> Interpreter<H> {
             return self.ok();
         }
         let target = self.abs(&r);
+        if winpath::split_unc(&target).is_some() {
+            return self.fail(io, "CMD does not support UNC paths as current directories.");
+        }
         if winpath::drive_of(&target).is_some_and(|d| !self.drive_usable(d, io)) {
             return Flow::Next;
         }
@@ -525,12 +536,34 @@ impl<H: Host> Interpreter<H> {
             }
             return self.ok();
         }
-        let target = self.abs(&r);
+        let mut target = self.abs(&r);
+        let mut mapped = None;
+        if let Some((server, share, rest)) = winpath::split_unc(&target) {
+            // cmd.exe puts the share on the first free letter counting down from Z:; Z: is the
+            // host's root here, so the count starts at Y:.
+            let taken: Vec<char> = self.host.drives().iter().map(|d| d.letter).collect();
+            let Some(letter) = ('D'..='Y').rev().find(|l| !taken.contains(l)) else {
+                return self.fail(io, "The system cannot find the path specified.");
+            };
+            let unc = format!("\\\\{server}\\{share}");
+            let rest = rest.to_string();
+            if self.host.map_share(letter, Some(&unc)).is_err() {
+                return self.fail(io, "The network path was not found.");
+            }
+            mapped = Some(letter);
+            target = winpath::normalize(&format!("{letter}:\\{rest}"));
+        }
         if winpath::drive_of(&target).is_some_and(|d| !self.drive_usable(d, io)) {
             return Flow::Next;
         }
         if !self.host.metadata(&target).is_some_and(|m| m.is_dir) {
+            if let Some(letter) = mapped {
+                let _ = self.host.map_share(letter, None);
+            }
             return self.fail(io, "The system cannot find the path specified.");
+        }
+        if let Some(letter) = mapped {
+            self.pushd_shares.push((self.dir_stack.len() + 1, letter));
         }
         let target = self.host.canonicalize(&target).unwrap_or(target);
         let old = self.cwd().to_string();

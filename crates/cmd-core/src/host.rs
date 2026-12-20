@@ -392,6 +392,11 @@ pub trait Host {
     fn substitute(&mut self, _drive: char, _target: Option<&str>) -> io::Result<()> {
         Err(io::ErrorKind::Unsupported.into())
     }
+    /// `PUSHD \\server\share`: puts the share on a drive letter (`Some`), or takes it off again
+    /// (`None`). `NotFound`: the share cannot be reached; `AlreadyExists`: the letter is taken.
+    fn map_share(&mut self, _drive: char, _share: Option<&str>) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
     /// The letters `SUBST` made, with their directories.
     fn substitutions(&self) -> Vec<(char, String)> {
         Vec::new()

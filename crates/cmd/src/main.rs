@@ -19,6 +19,8 @@ mod os_version;
 mod processes;
 mod shellenv;
 mod sysinfo;
+#[cfg(not(windows))]
+mod unc;
 mod update;
 mod volumes;
 

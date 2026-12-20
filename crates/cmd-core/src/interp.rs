@@ -195,6 +195,8 @@ pub struct Interpreter<H: Host> {
     locals: Vec<LocalState>,
     pub(crate) for_vars: Vec<(char, String)>,
     pub(crate) dir_stack: Vec<String>,
+    /// Drives `PUSHD` put a UNC share on, with the depth of the directory stack that pushed them.
+    pub(crate) pushd_shares: Vec<(usize, char)>,
     pub(crate) command_line: String,
     rng: Cell<u32>,
     exit: Option<i32>,
@@ -233,6 +235,7 @@ impl<H: Host> Interpreter<H> {
             locals: Vec::new(),
             for_vars: Vec::new(),
             dir_stack: Vec::new(),
+            pushd_shares: Vec::new(),
             command_line: options.command_line,
             rng: Cell::new(seed),
             exit: None,

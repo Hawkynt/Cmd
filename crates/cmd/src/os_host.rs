@@ -566,6 +566,21 @@ impl Host for OsHost {
         }
     }
 
+    fn map_share(&mut self, drive: char, share: Option<&str>) -> io::Result<()> {
+        // On Windows `subst` takes a UNC path as it takes a folder.
+        if cfg!(windows) {
+            return self.substitute(drive, share);
+        }
+        match share {
+            Some(unc) => {
+                let dir = self.drives.resolve(unc).filter(|d| d.is_dir()).ok_or(io::ErrorKind::NotFound)?;
+                if self.drives.substitute(drive, &dir) { Ok(()) } else { Err(io::ErrorKind::AlreadyExists.into()) }
+            }
+            None if self.drives.unsubstitute(drive) => Ok(()),
+            None => Err(io::ErrorKind::NotFound.into()),
+        }
+    }
+
     fn substitutions(&self) -> Vec<(char, String)> {
         // `subst.exe` lists `R:\: => C:\dir`.
         if cfg!(windows) {
