@@ -114,6 +114,24 @@ impl Parser {
         }
     }
 
+    /// Blanks between two redirections belong to neither the command nor its arguments: cmd.exe
+    /// shows `echo y>a 2>nul` as `echo y 1>a 2>nul` and writes `y` (spec §3, phase 3). Before an
+    /// argument they stay (`echo 2>f x` prints ` x`).
+    fn skip_ws_before_redir(&mut self) {
+        let mut j = self.i;
+        while matches!(self.c.get(j), Some(' ' | '\t')) {
+            j += 1;
+        }
+        let redir = match self.c.get(j) {
+            Some('<' | '>') => true,
+            Some(d) if d.is_ascii_digit() => matches!(self.c.get(j + 1), Some('<' | '>')),
+            _ => false,
+        };
+        if redir {
+            self.i = j;
+        }
+    }
+
     fn skip_leading(&mut self) {
         while matches!(self.peek(), Some(c) if is_delim(c)) {
             self.i += 1;
@@ -357,12 +375,14 @@ impl Parser {
                 ')' if self.depth > 0 => break,
                 '<' | '>' => {
                     redirs.push(self.parse_redir(None)?);
+                    self.skip_ws_before_redir();
                     token_start = true;
                     continue;
                 }
                 d if d.is_ascii_digit() && token_start && matches!(self.peek_at(1), Some('<' | '>')) => {
                     self.consume(1);
                     redirs.push(self.parse_redir(Some(d as u8 - b'0'))?);
+                    self.skip_ws_before_redir();
                     token_start = true;
                     continue;
                 }
@@ -742,8 +762,9 @@ mod tests {
 
     #[test]
     fn redirections_leave_the_command_text() {
+        // The blank between the two redirections is dropped (recorded from cmd.exe).
         let Node::Simple(s) = parse("echo hi >out.txt 2>&1") else { panic!() };
-        assert_eq!(s.text, "echo hi  ");
+        assert_eq!(s.text, "echo hi ");
         assert_eq!(
             s.redirs,
             vec![

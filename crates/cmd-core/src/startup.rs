@@ -201,7 +201,7 @@ impl<H: Host> Interpreter<H> {
     /// lines, then `AUTOEXEC.BAT` beside it, then the prompt. Returns the prompt's exit code.
     pub fn boot(&mut self, config: &str) -> i32 {
         let config = self.abs(config);
-        let text = self.host.read_file(&config).map(|b| crate::interp::decode(&b)).ok();
+        let text = self.host.read_file(&config).map(|b| self.decode_file(&b)).ok();
         if let Some(text) = text {
             let sys = ConfigSys::parse(&text);
             let mut chosen = None;

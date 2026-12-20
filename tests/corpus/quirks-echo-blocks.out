@@ -1,0 +1,47 @@
+
+>(
+echo one  
+ echo two  
+ echo three 
+) 
+one
+two
+three
+
+>(echo a   & echo b  
+ echo c ) 
+a 
+b
+c
+
+>if 1 == 1 (echo x )  else (
+echo y  
+ echo z 
+) 
+x
+
+>echo p  1>nul 2>&1 
+
+>echo q  2>nul 
+q 
+
+>(echo r ) 1>nul 
+
+>echo s  1>nul  & echo t 
+t
+
+>echo u   && (echo v ) 
+u 
+v
+
+>for %i in (1) do (
+echo w%i  
+ echo w2 
+) 
+
+>(
+echo w1  
+ echo w2 
+) 
+w1
+w2

@@ -45,6 +45,9 @@ changes beyond that is taken from COMMAND.COM's own source (MS-DOS 4.0, MIT, see
 | **frame** | One running batch context: script, position, parameters, SETLOCAL base. `CALL` pushes one. |
 | **parameter** | `%0`–`%9`, `%*`; shifted by `SHIFT`. |
 | **FOR variable** | `%%X` in a batch file, `%X` on the command line; one letter, case-sensitive. |
+| **rendering** | The text cmd prints for a parse tree under ECHO ON (§3 phase 3). |
+| **OEM code page** | The single-byte page (437 or 850) a line that is not UTF-8 is read in and text for files and pipes is written in (§3 phase 0). |
+| **inherited FOR variable** | A FOR variable of a calling frame, visible inside the FOR bodies of the called frame (§5.1). |
 | **ERRORLEVEL** | The status variable commands set; `IF ERRORLEVEL n` means "≥ n". |
 | **success code** | The status `&&` and `||` look at. For programs it equals their exit code; built-ins report it separately and often leave ERRORLEVEL alone. |
 | **extensions** | The cmd-only behaviour of §1. |
@@ -67,8 +70,20 @@ the way they do, so it is reproduced exactly.
 - Line endings are CRLF or LF; a trailing CR is removed. A UTF-8 BOM is skipped.
 - A first line starting with `#!` is blanked (not removed, so line numbers stay), so a batch file
   may carry a shebang: `#!/usr/bin/env cmd`.
-- ⚠️ Bytes that are not valid UTF-8 are read one byte per character (Latin-1). The OEM code pages
-  (437, 850) are `!` open.
+- A line that is not valid UTF-8 is decoded with the **OEM code page**: the page `CHCP` selected
+  when that is 437 or 850, else `CMD_CODEPAGE` when set to one of them, else **437**. The
+  interpreter's other defaults are US ones (the date format, `MODE CON` reporting 437) and 437 is
+  COMMAND.COM's own default; a Western European user sets `CMD_CODEPAGE=850` or runs `chcp 850`. A
+  valid UTF-8 line is always read as UTF-8. Bytes below 0x80 are ASCII on every page. cmd.exe reads
+  each line only when it gets to it, so `CHCP` decodes the running batch files again from the next
+  line on. cmd.exe under 65001 turns such bytes into U+FFFD; this reads them as 437 instead, so a
+  DOS batch file still works on a UTF-8 terminal.
+- `CHCP` (cmd) reports *Active code page: n*, 65001 until a page is chosen; `CHCP 437` and
+  `CHCP 850` select an OEM code page, `CHCP 65001` goes back to UTF-8, any other number is an
+  *Invalid code page* (ERRORLEVEL 1). While 437 or 850 is selected, text written to a file or a pipe
+  is encoded in it (a character the page lacks becomes `?`), so a batch file stored in that page
+  writes back the bytes it was read from; the console always gets Unicode. Recorded from cmd.exe
+  (tests/corpus/codepage-850). COMMAND keeps reporting 65001 and writes UTF-8.
 
 ### Phase 1 — percent expansion ✅
 
@@ -122,11 +137,32 @@ The context-sensitive rules, all checked by the corpus:
 - An open block at the end of the line makes the reader append the next physical line.
 - A syntax error ends all batch processing (every frame), as cmd does.
 
-### Phase 3 — echo ✅ ⚠️
+### Phase 3 — echo ✅
 
 With ECHO ON, a logical line not starting with `@` is printed after a blank line and the rendered
-prompt. ⚠️ cmd re-renders the parsed tree (e.g. doubled spaces around `&`); this prints the
-expanded line as read.
+prompt, **as cmd re-renders its parse tree** (*rendering*). Every command is followed by a blank
+(a bare word such as `echo` is not); redirections move behind the command with their handle made
+explicit; the blanks between two redirections are dropped, a blank before an argument is kept
+(`echo 2>f x` prints ` x`); IF comparisons get blanks around the operator; the lines of a block
+are joined like `&` with a line break in place of the `&`, framed by line breaks unless its first
+line is an `&` chain (cmd's `&` takes the rest of the block as its right side). Recorded from
+cmd.exe with `PROMPT $G` (tests/corpus/quirks-echo-on, quirks-echo-render, quirks-echo-blocks):
+
+| Source | Shown |
+| --- | --- |
+| `echo a & echo b` | `echo a   & echo b ` |
+| `echo a && echo b`, `\|\|`, `\|` | `echo a   && echo b `, likewise |
+| `>f1.txt echo x` | `echo x 1>f1.txt ` |
+| `echo x 2>&1 >nul` | `echo x  2>&1 1>nul ` |
+| `echo y>f2.txt 2>nul` | `echo y 1>f2.txt 2>nul ` |
+| `echo s>nul & echo t` | `echo s  1>nul  & echo t ` |
+| `(echo r) >nul` | `(echo r ) 1>nul ` |
+| `if 1==1 (echo a) else (echo b)` | `if 1 == 1 (echo a )  else (echo b ) ` |
+| `(` / `echo one` / `echo two` / `)` | `(` / `echo one  ` / ` echo two ` / `) ` |
+| `(` / `echo a & echo b` / `echo c` / `)` | `(echo a   & echo b  ` / ` echo c ) ` |
+| `for %%i in (a b) do echo %%i` | `for %i in (a b) do echo %i `, then `echo a `, `echo b ` |
+
+COMMAND echoes the line as read.
 
 ### Phase 4 — FOR variable substitution ✅
 
@@ -135,12 +171,15 @@ are substituted on every execution. In `%~nxf` with variable `f`, the longest mo
 followed by an active variable wins. Inner loops shadow outer ones. Substituted text is never
 re-parsed: an `&` in a file name stays literal.
 
-### Phase 5 — delayed expansion ✅ ⚠️
+### Phase 5 — delayed expansion ✅
 
 With delayed expansion on, text containing `!` is expanded again: `!NAME!` (with the same
 substring and replacement edits as phase 1), undefined → removed, a lone `!` removed, `^x` → `x`.
-Text without `!` is left alone, carets included. ⚠️ cmd applies this per token; this applies it per
-command.
+Text without `!` is left alone, carets included. The unit is the whole command, not the token: one
+`!` anywhere takes the carets out of every token, quoted ones and IF operands included, and
+`^!` is a literal `!`. Recorded from cmd.exe with x=1: `echo ^^^^ ^^!x!` prints `^ !x`,
+`echo !x! ^^^^ "^^" ^^^^!x!` prints `1 ^ "^" ^1`, `echo ^^^^` prints `^^`, and `echo hi >!f!`
+writes to the file `f` names (tests/corpus/quirks-delayed-tokens).
 
 ## 4. Phase 2 grammar
 
@@ -211,13 +250,16 @@ Keywords are matched case-insensitively and only as whole words. The tree types 
   pushes one on another script. A batch file named without `CALL` **replaces** the running one.
 - `CALL command` percent-expands its text a second time (`call echo %%x%%`), starts from
   ERRORLEVEL 0, and runs the command. `(call )` sets ERRORLEVEL 0, `(call)` sets 1.
-- ⚠️ FOR variables of the caller are not visible in a called frame. cmd exposes them inside any
-  FOR body the callee runs; that quirk is not reproduced yet.
+- The FOR variables active at a `CALL` stay defined in the called frame, but only inside a FOR
+  body of that frame (*inherited FOR variables*): there `%%a` of the caller is substituted
+  (phase 4), the callee's own variables shadowing it; outside any FOR body of the callee they are
+  plain text (`echo %%a` prints `%a`). This carries through every level of nesting, works for a
+  called batch file as for a label, and path modifiers apply (`%%~nxa`).
 - `SETLOCAL` saves environment, current directories, extensions and delayed expansion (32 levels
   per frame); `ENDLOCAL` restores; a frame's leftover levels are restored when it ends.
   `endlocal & set x=%x%` works because phase 1 ran before `ENDLOCAL`.
 
-### 5.2 Redirection and pipes ✅ ⚠️
+### 5.2 Redirection and pipes ✅
 
 - `>`, `>>`, `<`, `n>`, `n>&m` are applied left to right. `NUL` discards, `CON` is the console.
   An unopenable target reports *The system cannot find the path specified.* and skips the command.
@@ -229,9 +271,25 @@ Keywords are matched case-insensitively and only as whole words. The tree types 
   as it is produced. In a chain of programs (`a | b | c`) all of them run at once. `FIND`,
   `FINDSTR` and `MORE` read their input line by line, so their output appears as the input arrives
   (`SORT` needs all of it first, as on Windows).
-- ⚠️ When both sides are internal (built-ins, applets, blocks, batch files), the left side runs
-  to completion first and its output is held in memory. cmd starts a child cmd for each such side;
-  this interpreter is one process.
+- An internal **left** side (built-in, applet, block, batch file) runs, as cmd.exe runs it, in a
+  child interpreter — this interpreter started again with `/d /c` and the side's text, `/E:OFF`
+  when extensions are off — whatever the right side is, and the right side runs here, so both run
+  at once and the output streams. The child gets the environment, the current directory and the side
+  re-rendered from its tree: a simple command as written, trailing blanks included; inside a
+  compound command every command trimmed, the lines of a block joined by ` & ` and the block
+  framed as `( … )`; the active FOR variables are filled in
+  (phase 4) and a simple command also passes through phase 5 here, while a block, IF or FOR
+  reaches the child with its `!var!` untouched. The child runs with delayed expansion off and,
+  the text being a new command line, phases 1 and 2 run again. Recorded from cmd.exe:
+  `echo x| more` prints `x`, `echo x | more` and `(echo x) | more` print `x `;
+  `(echo a& echo b) | more` prints `a ` and `b `;
+  `echo a^&b | more` prints `a` and reports `'b'` as unknown, `echo a^^^&b | more` prints `a&b `;
+  `echo %%path%% | more` prints the expanded PATH; `(echo !v!) | more` prints `!v! ` while
+  `echo !v! | more` prints the value; `CALL :label | more` finds no label (*Invalid attempt to
+  call batch label outside of batch script.*, ERRORLEVEL 1). A side that names an unknown command
+  stays in this interpreter, so that it can end the batch file with 255 (§5.3). COMMAND runs the
+  sides one after the other, as COMMAND.COM did through a temporary file, and so does a host that
+  cannot start a child.
 - When the reading side has gone, the left side reports *The process tried to write to a
   nonexistent pipe.* once and stops. cmd keeps running it (an endless producer would never end); a
   Unix shell ends it, and so does this.
@@ -332,7 +390,7 @@ other dialect the name falls through to program lookup like any unknown command.
 
 | Applet | Status | Notes |
 | --- | :---: | --- |
-| `FIND` | ✅ | `/V /C /N /I`, files or stdin. |
+| `FIND` | ✅ | `/V /C /N /I`, files or stdin. An empty string matches no line, so `FIND /V ""` passes every line. |
 | `FINDSTR` | ⚠️ | `/I /V /L /R /B /E /X /N /M /C:`; regex `. * ^ $ [..] [^..] \< \> \x`. No `/S`, `/G`, `/F`. |
 | `SORT` | ⚠️ | Case-insensitive, `/R`. No `/+n`. |
 | `MORE` | ✅ | When its output is the console of a terminal, stops after each screenful (console height − 1 rows; a line longer than the width counts as several) with `-- More --` and waits for a key: Space shows the next page, Enter the next line, `Q` ends, `F` goes on to the next file, `P n` shows the next n lines, `S n` skips n lines (both read `Lines: ` up to Enter), `=` shows the line number as `-- More [Line: n] --`. The prompt is erased with spaces before output continues. When the console has no more keys the rest goes out unpaged. Output that is not the console passes through unchanged. |
@@ -597,6 +655,8 @@ Following the sourcing ladder of `AGENTS.md`:
    tools included (`MODE`, `REPLACE`, `DOSKEY`, `KEYB`, `SMARTDRV`, …); `MSCDEX`'s success texts come
    from the message table in its `MSCDEX.EXE` 2.23, as no CD-ROM driver could be loaded there.
    Howard Hinnant's `days_from_civil` (public domain) counts days for `FORFILES /D`.
+   **The Unicode Consortium's mapping files** `MAPPINGS/VENDORS/MICSFT/PC/CP437.TXT` and
+   `CP850.TXT` give the OEM code page tables of phase 0 (§3), copied exactly.
    **Windows' own cmd.exe** is the ground truth: CI runs the whole corpus under it on
    `windows-latest` and keeps what it printed (§9).
 2. ReactOS and FreeDOS command interpreters (GPL): not consulted.

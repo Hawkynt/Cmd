@@ -381,6 +381,11 @@ pub struct SpawnRequest {
 pub trait Host {
     /// Writes to the console's output (`err == false`) or error stream.
     fn console_write(&mut self, err: bool, data: &[u8]);
+    /// True once a write to the console's standard output found its reader gone: this process's
+    /// output is a pipe whose other end was closed (spec §5.2).
+    fn console_output_closed(&self) -> bool {
+        false
+    }
     /// Reads one line from the console, without its line ending; `None` at end of input.
     fn console_read_line(&mut self) -> Option<String>;
     /// Reports, and clears, whether the user interrupted (Ctrl+C) since the last call.
@@ -443,6 +448,13 @@ pub trait Host {
     /// Waits for a program started with [`Host::spawn_background`] and returns its exit code.
     fn wait_child(&mut self, _child: ChildId) -> i32 {
         0
+    }
+
+    /// This interpreter's own executable, as a Windows path: what a pipe side that is internal
+    /// runs in, as cmd.exe runs it in a child cmd.exe (spec §5.2). `None` when the host cannot
+    /// start it; such sides are then run one after the other.
+    fn this_interpreter(&self) -> Option<String> {
+        None
     }
 
     /// Makes a link at `link` pointing at `target`. `target` is as written: relative to the

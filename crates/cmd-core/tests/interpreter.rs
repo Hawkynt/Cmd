@@ -107,6 +107,10 @@ impl FakeHost {
         self.0.borrow_mut().files.insert(path.to_uppercase(), (path.to_string(), Some(text.as_bytes().to_vec())));
         self
     }
+    fn bytes(&self, path: &str, bytes: &[u8]) -> &Self {
+        self.0.borrow_mut().files.insert(path.to_uppercase(), (path.to_string(), Some(bytes.to_vec())));
+        self
+    }
     fn stdout(&self) -> String {
         String::from_utf8(self.0.borrow().stdout.clone()).unwrap()
     }
@@ -503,6 +507,51 @@ fn a_called_batch_file_returns() {
     host.file("C:\\tools\\other.bat", "@echo in other %1\n");
     run_script(&host, "@echo off\ncall other.bat x\necho back\n");
     assert_eq!(host.stdout(), "in other x\nback\n");
+}
+
+#[test]
+fn find_with_an_empty_string_matches_no_line() {
+    let host = given();
+    run_script(&host, "@echo off\n(echo a& echo b) | find /v \"\"\n(echo c) | find \"\"\necho %errorlevel%\n");
+    assert_eq!(host.stdout(), "a\nb\n1\n");
+}
+
+#[test]
+fn a_called_batch_file_sees_the_callers_for_variable_only_inside_its_own_for_body() {
+    let host = given();
+    host.file("C:\\tools\\other.bat", "@for %%x in (.) do echo [%%a][%%x]\n@echo [%%a]\n");
+    run_script(&host, "@echo off\nfor %%a in (one) do call other.bat\necho [%%a]\n");
+    assert_eq!(host.stdout(), "[one][.]\n[%a]\n[%a]\n");
+}
+
+#[test]
+fn the_callers_loop_keeps_substituting_after_a_call_inside_it() {
+    let host = given();
+    host.file("C:\\tools\\other.bat", "@for %%x in (.) do @rem %%a\n");
+    run_script(&host, "@echo off\nfor %%a in (1 2 3) do (call other.bat\necho %%a)\n");
+    assert_eq!(host.stdout(), "1\n2\n3\n");
+}
+
+#[test]
+fn cmd_codepage_selects_the_oem_page_a_batch_file_is_read_in() {
+    let host = given();
+    host.bytes("C:\\tools\\box.bat", b"@echo \xC4\xD5\r\n");
+    let env = Environment::from_pairs([("PATH", "C:\\tools"), ("CMD_CODEPAGE", "850")]);
+    let mut i = Interpreter::new(host.clone(), env, "C:\\work", Options { echo: false, ..Options::default() });
+    i.run_batch("C:\\tools\\box.bat", "box", "");
+    assert_eq!(host.stdout(), "\u{2500}\u{0131}\n");
+}
+
+#[test]
+fn chcp_rereads_the_running_batch_file_in_the_page_it_selects() {
+    let host = given();
+    host.bytes(
+        "C:\\tools\\box.bat",
+        b"@echo off\r\necho \xD5\r\nchcp 850\r\necho \xD5\r\nchcp 1\r\necho %errorlevel%\r\n",
+    );
+    interpreter(&host, Options::default()).run_batch("C:\\tools\\box.bat", "box", "");
+    assert_eq!(host.stdout(), "\u{2552}\nActive code page: 850\n\u{0131}\n1\n");
+    assert_eq!(host.stderr(), "Invalid code page\n");
 }
 
 #[test]

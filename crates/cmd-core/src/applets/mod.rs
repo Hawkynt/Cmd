@@ -254,7 +254,9 @@ fn find<H: Host>(me: &mut Interpreter<H>, rest: &str, io: &Io) -> Flow {
         while let Some(line) = input.next(me, io) {
             i += 1;
             let hay = if ci { line.to_lowercase() } else { line.clone() };
-            if hay.contains(&needle_cmp) != invert {
+            // An empty string matches no line, which is why `FIND /V ""` passes every line.
+            let hit = !needle_cmp.is_empty() && hay.contains(&needle_cmp);
+            if hit != invert {
                 hits += 1;
                 if !count {
                     me.outln(io, &if number { format!("[{i}]{line}") } else { line });

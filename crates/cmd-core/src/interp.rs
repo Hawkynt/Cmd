@@ -8,6 +8,7 @@ use std::rc::Rc;
 
 use crate::argv::{split_batch_args, split_program_args, split_program_args_quoted};
 use crate::ast::*;
+use crate::codepage::CodePage;
 use crate::env::Environment;
 use crate::expand::{self, Expander};
 use crate::host::*;
@@ -50,6 +51,8 @@ pub struct Script {
     pub path: String,
     pub lines: Vec<String>,
     labels: Vec<(usize, String)>,
+    /// The file as read, so that `CHCP` can decode it again in another code page.
+    bytes: Option<Rc<[u8]>>,
 }
 
 impl Script {
@@ -73,7 +76,14 @@ impl Script {
                 Some((i, label_name(name)))
             })
             .collect();
-        Self { path: path.to_string(), lines, labels }
+        Self { path: path.to_string(), lines, labels, bytes: None }
+    }
+
+    /// Builds a script from a file's bytes, decoding each line that is not UTF-8 in `page` (spec
+    /// §3, phase 0).
+    pub fn from_bytes(path: &str, bytes: Rc<[u8]>, page: CodePage) -> Self {
+        let text = crate::codepage::decode(&bytes, page);
+        Self { bytes: Some(bytes), ..Self::from_text(path, &text) }
     }
 
     /// The line of label `name`, searching from `from` to the end and then from the top.
@@ -158,6 +168,9 @@ struct Frame {
     args: Vec<String>,
     all_args: String,
     locals_base: usize,
+    /// How many FOR variables were active at the CALL: those are the caller's, visible in this
+    /// frame only inside a FOR body of its own (spec §5.1).
+    for_base: usize,
     /// `%0` still names the script itself (no SHIFT has moved it).
     arg0_is_script: bool,
 }
@@ -209,6 +222,10 @@ pub struct Interpreter<H: Host> {
     broken_pipe: Option<usize>,
     /// What the resident programs (`SHARE`, `APPEND`, `DOSKEY`, …) and `MODE` were told.
     pub(crate) residents: crate::applets::Residents,
+    /// The OEM code page `CHCP` selected; `None` while it reports 65001 (spec §3, phase 0).
+    pub(crate) code_page: Option<CodePage>,
+    /// The OEM code page when `CHCP` selected none: `CMD_CODEPAGE`, else 437.
+    default_code_page: CodePage,
 }
 
 impl<H: Host> Interpreter<H> {
@@ -243,7 +260,14 @@ impl<H: Host> Interpreter<H> {
             file_types: BTreeMap::new(),
             broken_pipe: None,
             residents: Default::default(),
+            code_page: None,
+            default_code_page: CodePage::Cp437,
         };
+        if let Some(page) =
+            me.env.get("CMD_CODEPAGE").and_then(|n| n.trim().parse().ok()).and_then(CodePage::from_number)
+        {
+            me.default_code_page = page;
+        }
         crate::builtins::seed_associations(&mut me);
         if me.env.get("PROMPT").is_none() {
             me.env.set("PROMPT", "$P$G");
@@ -355,7 +379,40 @@ impl<H: Host> Interpreter<H> {
     pub(crate) fn load_script(&mut self, full: &str) -> Option<Rc<Script>> {
         let bytes = self.host.read_file(full).ok()?;
         let path = self.host.canonicalize(full).unwrap_or_else(|| full.to_string());
-        Some(Rc::new(Script::from_text(&path, &decode(&bytes))))
+        Some(Rc::new(Script::from_bytes(&path, bytes.into(), self.oem_code_page())))
+    }
+
+    /// Selects the OEM code page (`CHCP`; `None` for 65001) and decodes the running batch files
+    /// again in it, as cmd.exe reads each line only when it gets to it.
+    pub(crate) fn set_code_page(&mut self, page: Option<CodePage>) {
+        self.code_page = page;
+        let page = self.oem_code_page();
+        for frame in &mut self.frames {
+            if let Some(bytes) = &frame.script.bytes {
+                frame.script = Rc::new(Script::from_bytes(&frame.script.path, bytes.clone(), page));
+            }
+        }
+    }
+
+    /// The bytes `text` is written as to `sink`: a file or pipe gets the code page `CHCP` selected,
+    /// everything else UTF-8 (spec §3, phase 0).
+    fn text_bytes<'a>(&self, sink: &Sink, text: &'a str) -> std::borrow::Cow<'a, [u8]> {
+        match (sink, self.code_page) {
+            (Sink::File(_), Some(page)) if !text.is_ascii() => crate::codepage::encode(text, page).into(),
+            _ => text.as_bytes().into(),
+        }
+    }
+
+    /// The OEM code page a line that is not UTF-8 is read in: the one `CHCP` selected, else
+    /// `CMD_CODEPAGE`, else 437 (spec §3, phase 0).
+    pub(crate) fn oem_code_page(&self) -> CodePage {
+        self.code_page.unwrap_or(self.default_code_page)
+    }
+
+    /// Decodes a file read as text (a batch file, `CONFIG.SYS`, a FOR /F file): each line UTF-8
+    /// when it is valid UTF-8, else in the OEM code page.
+    pub(crate) fn decode_file(&self, bytes: &[u8]) -> String {
+        crate::codepage::decode(bytes, self.oem_code_page())
     }
 
     pub(crate) fn in_batch(&self) -> bool {
@@ -381,15 +438,16 @@ impl<H: Host> Interpreter<H> {
             args: argv,
             all_args: args.trim_start_matches(is_delim).to_string(),
             locals_base: self.locals.len(),
+            for_base: self.for_vars.len(),
             arg0_is_script: !is_label,
         });
-        let saved_for = std::mem::take(&mut self.for_vars);
+        let for_base = self.for_vars.len();
         let flow = self.run_frame();
         self.batch_end_code = self.last_code;
         if self.frames.len() == 1 {
             self.top_code = Some(self.last_code);
         }
-        self.for_vars = saved_for;
+        self.for_vars.truncate(for_base);
         let frame = self.frames.pop().expect("frame");
         while self.locals.len() > frame.locals_base {
             self.endlocal();
@@ -520,7 +578,7 @@ impl<H: Host> Interpreter<H> {
     /// ECHO ON shows each run of a FOR body, its variables filled in.
     fn echo_for_body(&mut self, body: &Node) {
         if self.echo && !matches!(body, Node::Simple(s) if s.quiet) && self.in_batch() {
-            let text = expand::for_vars(&crate::render::render(body), &self.for_vars, self);
+            let text = expand::for_vars(&crate::render::render(body), self.active_for_vars(), self);
             self.echo_command(&text);
         }
     }
@@ -656,8 +714,17 @@ impl<H: Host> Interpreter<H> {
 
     // ------------------------------------------------------------------ execution
 
+    /// The FOR variables phase 4 substitutes: a called frame sees its caller's only inside a FOR
+    /// body of its own (spec §5.1).
+    pub(crate) fn active_for_vars(&self) -> &[(char, String)] {
+        match self.frames.last() {
+            Some(frame) if self.for_vars.len() == frame.for_base => &self.for_vars[frame.for_base..],
+            _ => &self.for_vars,
+        }
+    }
+
     pub(crate) fn late_expand(&self, text: &str) -> String {
-        let t = expand::for_vars(text, &self.for_vars, self);
+        let t = expand::for_vars(text, self.active_for_vars(), self);
         if self.delayed { expand::delayed(&t, self) } else { t }
     }
 
@@ -738,8 +805,19 @@ impl<H: Host> Interpreter<H> {
     }
 
     fn exec_pipe_sides(&mut self, a: &Node, b: &Node, io: &Io) -> Flow {
+        // An internal left side runs in a child interpreter, as cmd.exe runs it in a child cmd.exe,
+        // whatever the right side is (spec §5.2). COMMAND.COM ran the sides one after the other. An
+        // unknown command stays here, where it can end the batch file with 255.
+        let left_is_program = self.runs_concurrently(a);
+        if self.dialect == Dialect::Cmd && !left_is_program && !self.names_unknown_command(a) {
+            if let Some(me) = self.host.this_interpreter() {
+                if let Some((reader, writer)) = self.host.pipe() {
+                    return self.exec_pipe_child(a, b, io, &me, reader, writer);
+                }
+            }
+        }
         let right_runs_alone = self.runs_concurrently(b);
-        let left_runs_alone = !right_runs_alone && self.runs_concurrently(a);
+        let left_runs_alone = !right_runs_alone && left_is_program;
         if right_runs_alone || left_runs_alone {
             if let Some((reader, writer)) = self.host.pipe() {
                 return self.exec_pipe_streaming(a, b, io, reader, writer, right_runs_alone);
@@ -791,6 +869,67 @@ impl<H: Host> Interpreter<H> {
             }
         }
         Flow::Next
+    }
+
+    /// The command line a child interpreter gets for an internal pipe side: the side re-rendered
+    /// from its tree with the active FOR variables filled in (phase 4), after the switches that
+    /// carry delayed expansion and extensions over (spec §5.2).
+    pub(crate) fn pipe_side_command_line(&self, node: &Node) -> String {
+        // A simple command passes through phase 5 here; a block, IF or FOR reaches the child with
+        // its `!var!` untouched, and the child runs with delayed expansion off.
+        let rendered = crate::render::render_pipe_side(node);
+        let text = match node {
+            Node::Simple(_) => self.late_expand(&rendered),
+            _ => expand::for_vars(&rendered, self.active_for_vars(), self),
+        };
+        let mut line = String::from(" /d");
+        if !self.extensions {
+            line.push_str(" /e:off");
+        }
+        line.push_str(" /c ");
+        line.push_str(&text);
+        line
+    }
+
+    /// Starts the left side in a child interpreter writing into the pipe, runs the right side
+    /// (a program or anything internal) here reading from it, then waits for the child.
+    fn exec_pipe_child(&mut self, a: &Node, b: &Node, io: &Io, me: &str, reader: Source, writer: Sink) -> Flow {
+        let children = io.background.clone().unwrap_or_default();
+        let first = children.borrow().len();
+        {
+            // The writing end must be gone from this process once the child has it, or the right
+            // side would never see the end of its input.
+            let left = Io { stdout: writer, background: Some(children.clone()), ..io.clone() };
+            let line = self.pipe_side_command_line(a);
+            let (errorlevel, last_code) = (self.errorlevel, self.last_code);
+            self.spawn(me, &line, &left, true);
+            (self.errorlevel, self.last_code) = (errorlevel, last_code);
+        }
+        self.run_side(b, &Io { stdin: reader, background: None, ..io.clone() });
+        if io.background.is_none() {
+            let ids: Vec<ChildId> = children.borrow_mut().drain(first..).collect();
+            for id in ids {
+                self.host.wait_child(id);
+            }
+        }
+        Flow::Next
+    }
+
+    /// True when `node` is a simple command that names nothing: no internal command, applet,
+    /// program or drive.
+    fn names_unknown_command(&self, node: &Node) -> bool {
+        let Node::Simple(s) = node else { return false };
+        let text = self.late_expand(&s.text);
+        let ext = self.extensions;
+        let (name, _) = parse::split_command(&text, |n| crate::builtins::is_builtin(n, ext));
+        if name.is_empty() || crate::builtins::is_builtin(name, ext) {
+            return false;
+        }
+        let bare = strip_quotes(name).to_string();
+        if bare.len() == 2 && bare.ends_with(':') {
+            return false;
+        }
+        crate::applets::lookup::<H>(&bare, self.dialect).is_none() && self.resolve(&bare).is_none()
     }
 
     /// Runs one side of a pipe in its own scope. A side whose reader went away stops there; the
@@ -1134,7 +1273,7 @@ impl<H: Host> Interpreter<H> {
             for file in split_batch_args(set) {
                 let path = self.abs(&strip_quotes(&file));
                 match self.host.read_file(&path) {
-                    Ok(bytes) => text.push_str(&decode(&bytes)),
+                    Ok(bytes) => text.push_str(&self.decode_file(&bytes)),
                     Err(_) => {
                         self.errln(io, &format!("The system cannot find the file {}.", strip_quotes(&file)));
                         self.errorlevel = 1;
@@ -1528,7 +1667,13 @@ impl<H: Host> Interpreter<H> {
 
     pub(crate) fn write(&mut self, sink: &Sink, data: &[u8]) {
         match sink {
-            Sink::Console => self.host.console_write(false, data),
+            Sink::Console => {
+                self.host.console_write(false, data);
+                if self.broken_pipe.is_none() && self.host.console_output_closed() {
+                    self.broken_pipe = Some(CONSOLE_SINK);
+                    self.errln_console("The process tried to write to a nonexistent pipe.");
+                }
+            }
             Sink::ConsoleErr => self.host.console_write(true, data),
             Sink::Null => {}
             Sink::File(f) => {
@@ -1545,17 +1690,22 @@ impl<H: Host> Interpreter<H> {
     }
 
     pub(crate) fn out(&mut self, io: &Io, text: &str) {
-        self.write(&io.stdout, text.as_bytes());
+        let bytes = self.text_bytes(&io.stdout, text);
+        self.write(&io.stdout, &bytes);
     }
 
     pub(crate) fn outln(&mut self, io: &Io, text: &str) {
         let nl = self.host.newline();
-        self.write(&io.stdout, format!("{text}{nl}").as_bytes());
+        let line = format!("{text}{nl}");
+        let bytes = self.text_bytes(&io.stdout, &line);
+        self.write(&io.stdout, &bytes);
     }
 
     pub(crate) fn errln(&mut self, io: &Io, text: &str) {
         let nl = self.host.newline();
-        self.write(&io.stderr, format!("{text}{nl}").as_bytes());
+        let line = format!("{text}{nl}");
+        let bytes = self.text_bytes(&io.stderr, &line);
+        self.write(&io.stderr, &bytes);
     }
 
     fn errln_console(&mut self, text: &str) {
@@ -1976,6 +2126,10 @@ fn read_one_line(reader: &mut dyn BufRead) -> Option<String> {
         }
     }
 }
+
+/// The identity [`Interpreter::write`] gives this process's own standard output when its pipe
+/// broke: no shared file has it.
+const CONSOLE_SINK: usize = usize::MAX;
 
 /// The identity of a shared file, to tell which pipe broke.
 fn sink_id(f: &SharedFile) -> usize {

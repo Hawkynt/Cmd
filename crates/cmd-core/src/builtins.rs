@@ -214,8 +214,24 @@ impl<H: Host> Interpreter<H> {
                 self.ok()
             }
             "COLOR" | "BREAK" => self.ok(),
-            "CHCP" => {
+            "CHCP" if self.dialect == Dialect::Command => {
                 self.outln(io, "Active code page: 65001");
+                self.ok()
+            }
+            "CHCP" => {
+                // 437 and 850 are read and written as such; 65001 is the UTF-8 default (spec §3).
+                let arg = rest.trim();
+                if !arg.is_empty() {
+                    match arg.parse::<u32>() {
+                        Ok(65001) => self.set_code_page(None),
+                        Ok(n) if crate::codepage::CodePage::from_number(n).is_some() => {
+                            self.set_code_page(crate::codepage::CodePage::from_number(n));
+                        }
+                        _ => return Some(self.fail(io, "Invalid code page")),
+                    }
+                }
+                let number = self.code_page.map_or(65001, |p| p.number());
+                self.outln(io, &format!("Active code page: {number}"));
                 self.ok()
             }
             "VERIFY" => match rest.trim().to_uppercase().as_str() {

@@ -71,6 +71,8 @@ pub struct OsHost {
     rng: u64,
     children: HashMap<ChildId, Running>,
     next_child: ChildId,
+    /// A write to this process's standard output found its reader gone.
+    stdout_broken: bool,
     /// The medium `FORMAT` is working on.
     formatting: Option<crate::formatting::Target>,
     /// The system pings `PING` runs.
@@ -89,6 +91,7 @@ impl OsHost {
             rng: seed | 1,
             children: HashMap::new(),
             next_child: 1,
+            stdout_broken: false,
             formatting: None,
             #[cfg(unix)]
             pings: Default::default(),
@@ -234,9 +237,14 @@ impl Host for OsHost {
             let _ = e.flush();
         } else {
             let mut o = io::stdout().lock();
-            let _ = o.write_all(data);
-            let _ = o.flush();
+            if let Err(e) = o.write_all(data).and_then(|()| o.flush()) {
+                self.stdout_broken |= e.kind() == io::ErrorKind::BrokenPipe;
+            }
         }
+    }
+
+    fn console_output_closed(&self) -> bool {
+        self.stdout_broken
     }
 
     fn console_read_line(&mut self) -> Option<String> {
@@ -360,6 +368,13 @@ impl Host for OsHost {
             Source::Stream(Rc::new(std::cell::RefCell::new(Box::new(reader)))),
             Sink::File(Rc::new(std::cell::RefCell::new(Box::new(writer)))),
         ))
+    }
+
+    fn this_interpreter(&self) -> Option<String> {
+        let exe = std::env::current_exe().ok()?;
+        // Windows' canonical form is a `\\?\` path, which nothing downstream expects.
+        let exe = if cfg!(windows) { exe } else { fs::canonicalize(&exe).unwrap_or(exe) };
+        Some(self.drives.to_windows(&exe))
     }
 
     fn spawn_background(&mut self, request: SpawnRequest) -> io::Result<ChildId> {
