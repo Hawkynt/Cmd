@@ -42,6 +42,10 @@ struct World {
     /// UNC shares (`\\SERVER\SHARE`, upper case) that can be reached; their files are stored
     /// under that prefix.
     shares: Vec<String>,
+    /// What `open_document` was asked to open, and in which folder.
+    opened: Vec<(String, String)>,
+    /// For each spawn: the folder it started in and the window it asked for.
+    started: Vec<(String, Option<String>)>,
 }
 
 #[derive(Clone, Default)]
@@ -191,7 +195,9 @@ impl Host for FakeHost {
         Ok(())
     }
     fn spawn(&mut self, request: SpawnRequest) -> io::Result<i32> {
-        self.0.borrow_mut().spawned.push((request.program, request.args));
+        let mut w = self.0.borrow_mut();
+        w.started.push((request.cwd, request.window));
+        w.spawned.push((request.program, request.args));
         Ok(3)
     }
     fn sleep(&mut self, milliseconds: u64) {
@@ -231,6 +237,10 @@ impl Host for FakeHost {
             .into_iter()
             .map(|letter| DriveInfo { letter, kind: DriveKind::Fixed, state: DriveState::Ready })
             .collect()
+    }
+    fn open_document(&mut self, target: &str, cwd: &str) -> io::Result<()> {
+        self.0.borrow_mut().opened.push((target.to_string(), cwd.to_string()));
+        Ok(())
     }
     fn map_share(&mut self, drive: char, share: Option<&str>) -> io::Result<()> {
         let mut w = self.0.borrow_mut();
@@ -990,4 +1000,62 @@ fn command_has_its_own_usage_layout() {
     interpreter(&b, dos).run_line("FIND /?");
     assert_ne!(a.stdout(), b.stdout());
     assert!(b.stdout().starts_with("Finds lines"));
+}
+
+// ------------------------------------------------------------------ START (spec §6)
+
+fn started(line: &str) -> FakeHost {
+    let host = given();
+    host.dir("C:\\work\\sub");
+    host.file("C:\\work\\report.pdf", "%PDF");
+    host.file("C:\\tools\\build.exe", "");
+    let env = Environment::from_pairs([("PATH", "C:\\tools"), ("COMSPEC", "C:\\cmd\\cmd.exe")]);
+    let mut i = Interpreter::new(host.clone(), env, "C:\\work", Options { echo: false, ..Options::default() });
+    i.run_line(line);
+    host
+}
+
+#[test]
+fn start_opens_documents_urls_and_folders() {
+    for (line, target) in [
+        ("start report.pdf", "C:\\work\\report.pdf"),
+        ("start https://example.com", "https://example.com"),
+        ("start .", "C:\\work"),
+        ("start \"\" sub", "C:\\work\\sub"),
+    ] {
+        let host = started(line);
+        let w = host.0.borrow();
+        assert_eq!(w.opened, vec![(target.to_string(), "C:\\work".to_string())], "{line}");
+        assert!(w.spawned.is_empty(), "{line}");
+    }
+}
+
+#[test]
+fn start_d_sets_the_working_folder() {
+    let host = started("start /wait /d sub build");
+    assert_eq!(host.0.borrow().started, vec![("C:\\work\\sub".to_string(), Some("build".to_string()))]);
+    let host = started("start /dsub /b build");
+    assert_eq!(host.0.borrow().started, vec![("C:\\work\\sub".to_string(), None)]);
+}
+
+#[test]
+fn start_finds_this_interpreter_as_cmd() {
+    let host = started("start /b /wait cmd /c echo hi");
+    let w = host.0.borrow();
+    assert_eq!(w.spawned[0].0, "C:\\cmd\\cmd.exe");
+    assert_eq!(w.spawned[0].1, vec!["/c", "echo", "hi"]);
+}
+
+#[test]
+fn start_asks_for_a_window_unless_b() {
+    let host = started("start \"Build\" build x");
+    assert_eq!(host.0.borrow().started[0].1.as_deref(), Some("Build"));
+    let host = started("start /b build x");
+    assert_eq!(host.0.borrow().started[0].1, None);
+}
+
+#[test]
+fn start_of_something_missing_says_so() {
+    let host = started("start nosuch.exe");
+    assert_eq!(host.stderr(), "The system cannot find the file nosuch.exe.\n");
 }

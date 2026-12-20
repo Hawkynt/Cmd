@@ -2,6 +2,7 @@
 //! directly. Started as `command` (or `command.com`) it behaves like COMMAND.COM.
 
 mod console;
+mod desktop;
 mod dosattrib;
 mod drives;
 mod formatting;

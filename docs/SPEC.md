@@ -300,7 +300,7 @@ keeps MS-DOS's own behaviour (§7).
 | `PROMPT` | ✅ | cmd: `$P $G $L $B $Q $S $_ $$ $N $D $T $V $E $H $A $C $F $+ $M`; `$E` is ESC, so ANSI sequences colour the prompt. `$H` erases with BS SPACE BS; an unknown code ends the prompt (`a$xb` shows `a`). COMMAND knows MS-DOS 6.22's `$Q $$ $T $D $P $V $N $G $L $B $_ $E $H` only and shows nothing for any other code. A bare `PROMPT` restores `$P$G` (COMMAND: removes the variable, and the prompt is the drive and `>`). With ECHO ON a batch file shows the prompt before each command. Recorded from cmd.exe and MS-DOS 6.22. |
 | `PATH`, `TITLE`, `VER`, `VOL`, `CHCP`, `VERIFY`, `BREAK`, `CLS`, `COLOR`, `PAUSE` | ✅ | `VER` names the host's operating system in cmd's shape, `<system> [Version <version>]` (COMMAND: `<system> Version <version>`): `Arch Linux [Version 7.3.7-arch1]`, `macOS 15.1 [Version 24.1.0]`, on Windows its own `ver`. `COLOR` is accepted and ignored; `CHCP` reports 65001. |
 | `DATE`, `TIME` | ⚠️ | `/T` and display only; the clock is never set. US format. |
-| `START` | ⚠️ | Runs the program without waiting (`/WAIT` waits); no new window. |
+| `START` | ✅ | `START ["title"] [/D path] [/B] [/WAIT] [other switches] target [args]` runs the program without waiting (`/WAIT` waits) in the folder `/D` names (`/Dpath` too; a missing one: *The system cannot find the file specified.*). `cmd`/`command` not on `PATH` is this interpreter, as in §5.4. A URL (a scheme of two or more letters), a folder, or a file with neither a `PATHEXT`/Windows program extension nor the host's executable permission is opened with the desktop's associated program instead (§8); a target that does not exist reports *The system cannot find the file x.* (ERRORLEVEL 1). Without `/B` the program asks for a window of its own titled with the title (default: the target); the switches `/MIN /MAX /LOW … /AFFINITY /NODE` are accepted and ignored. |
 | `ASSOC`, `FTYPE` | ⚠️ | List all, show one, set (`.ext=type`, `type=command`), delete (`.ext=`). Seeded with cmd's own types (`.bat=batfile`, `batfile="%1" %*`, …). ⚠️ There is no registry: changes last for the session and do not make a file runnable by name. An unknown extension reports *File association not found for extension .x* (ERRORLEVEL 1), an unknown type *File type 'x' not found or no open command associated with it.* (ERRORLEVEL 2). |
 | `MKLINK` | ✅ | Symbolic link to a file, `/D` to a directory, `/H` hard link, `/J` junction (a directory symlink on Unix). Reports *symbolic link created for l <<===>> t*, *Hardlink created for …*, *Junction created for …*. A relative target stays relative. An existing link name reports *Cannot create a file when that file already exists.*; a missing argument or unknown switch *The syntax of the command is incorrect.* Both set ERRORLEVEL 1. |
 | `LH`, `LOADHIGH` | ✅ | COMMAND only: runs the rest of the line; there is no upper memory to load into. `/L:` and `/S` are skipped. |
@@ -413,6 +413,16 @@ other dialect the name falls through to program lookup like any unknown command.
   takes it, so quotes and backslashes survive. For a native program, an argument that is an absolute path on a mapped drive is
   translated to the host path; a relative one containing `\` is translated when it names something
   that exists. Everything else is passed unchanged.
+- **Documents and windows.** `START` opens a document, folder or URL with `xdg-open` (Linux),
+  `open` (macOS) or Windows' own `start`; a failure reports *No application is associated with the
+  specified file for this operation.* A program started without `/B` gets a terminal window of its
+  own on Unix: `CMD_TERMINAL` names the emulator and the words that make it run a command
+  (`kitty --title {title} -e`, `{title}` standing for the title); otherwise, when `DISPLAY` or
+  `WAYLAND_DISPLAY` is set, the first of `x-terminal-emulator -T title -e`, `gnome-terminal
+  --title title --`, `konsole -p tabtitle=title -e` and `xterm -T title -e` found on `PATH`. With no
+  display and no `CMD_TERMINAL`, or no emulator, it runs in this terminal as with `/B`. `/WAIT`
+  waits for the emulator, and some (gnome-terminal) return before the program ends. On Windows the
+  program shares this console.
 - **UNC paths.** `\\server\share\…` is a path like any other: `DIR`, `TYPE`, redirections and
   `PUSHD` reach it. On Windows the system resolves it; on Unix the share's folder is, in this order,
   the one `CMD_UNC` names (`CMD_UNC=\\server\share=/mnt/share;…`, compared case-insensitively),

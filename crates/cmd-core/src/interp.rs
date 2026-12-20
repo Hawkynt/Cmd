@@ -1185,11 +1185,7 @@ impl<H: Host> Interpreter<H> {
         {
             return self.change_drive(bare.as_bytes()[0] as char, io);
         }
-        // `cmd` is always there on Windows; here it is this interpreter (COMSPEC) when PATH has none.
-        let found = self.resolve(&bare).or_else(|| {
-            let stem = winpath::split_ext(&bare).0.to_ascii_lowercase();
-            (stem == "cmd" || stem == "command").then(|| self.lookup("COMSPEC")).flatten()
-        });
+        let found = self.resolve_command(&bare);
         let windows_ext = |p: &str| {
             let ext = winpath::split_ext(winpath::file_name(p)).1.to_ascii_lowercase();
             [".exe", ".com", ".bat", ".cmd"].contains(&ext.as_str())
@@ -1243,19 +1239,44 @@ impl<H: Host> Interpreter<H> {
         self.spawn(&path, rest, io, true)
     }
 
+    /// Finds a program as a command line names it: [`resolve`](Self::resolve), and `cmd` or
+    /// `command`, always there on Windows, is this interpreter (COMSPEC) when PATH has none.
+    pub(crate) fn resolve_command(&self, name: &str) -> Option<String> {
+        self.resolve(name).or_else(|| {
+            let stem = winpath::split_ext(name).0.to_ascii_lowercase();
+            (stem == "cmd" || stem == "command").then(|| self.lookup("COMSPEC")).flatten()
+        })
+    }
+
     pub(crate) fn spawn(&mut self, path: &str, rest: &str, io: &Io, wait: bool) -> Flow {
+        let cwd = self.cwd.clone();
+        self.spawn_in(path, rest, io, wait, &cwd, None)
+    }
+
+    /// Starts a program in the folder `cwd`, in a window of its own with the given title if
+    /// `window` is set (`START`).
+    pub(crate) fn spawn_in(
+        &mut self,
+        path: &str,
+        rest: &str,
+        io: &Io,
+        wait: bool,
+        cwd: &str,
+        window: Option<String>,
+    ) -> Flow {
         let (args, quoted) = split_program_args_quoted(rest).into_iter().unzip();
         let request = SpawnRequest {
             program: path.to_string(),
             args,
             quoted,
             raw_args: rest.to_string(),
-            cwd: self.cwd.clone(),
+            cwd: cwd.to_string(),
             env: self.env.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
             stdin: io.stdin.clone(),
             stdout: io.stdout.clone(),
             stderr: io.stderr.clone(),
             wait,
+            window,
         };
         if let (Some(children), true) = (&io.background, wait) {
             match self.host.spawn_background(request) {

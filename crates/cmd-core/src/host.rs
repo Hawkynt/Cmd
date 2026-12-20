@@ -281,6 +281,9 @@ pub struct SpawnRequest {
     pub stderr: Sink,
     /// False for `START` without `/WAIT`.
     pub wait: bool,
+    /// `START` without `/B`: the program wants a window of its own, with this title. The host
+    /// gives it one where it can and runs it in place otherwise.
+    pub window: Option<String>,
 }
 
 /// Everything the interpreter needs from its platform.
@@ -390,6 +393,11 @@ pub trait Host {
     /// `SUBST X: dir` (`Some`) or `SUBST X: /D` (`None`). `AlreadyExists`: the letter is taken;
     /// `NotFound`: the directory is missing, or the letter is not substituted.
     fn substitute(&mut self, _drive: char, _target: Option<&str>) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+    /// `START document`: opens a file, folder or URL with the program the desktop associates with
+    /// it, in the folder `cwd`. A Windows path is a path of this host's drives.
+    fn open_document(&mut self, _target: &str, _cwd: &str) -> io::Result<()> {
         Err(io::ErrorKind::Unsupported.into())
     }
     /// `PUSHD \\server\share`: puts the share on a drive letter (`Some`), or takes it off again
