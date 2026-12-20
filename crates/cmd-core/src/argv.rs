@@ -31,6 +31,12 @@ pub fn split_batch_args(text: &str) -> Vec<String> {
 /// and are removed, `2n` backslashes before a quote become `n`, `2n+1` become `n` and a literal
 /// quote, and `""` inside quotes is a literal quote.
 pub fn split_program_args(text: &str) -> Vec<String> {
+    split_program_args_quoted(text).into_iter().map(|(arg, _)| arg).collect()
+}
+
+/// [`split_program_args`], telling for each argument whether a quote took part in it. A quoted
+/// argument is never wildcard-expanded (spec §8, "Wildcards for native programs").
+pub fn split_program_args_quoted(text: &str) -> Vec<(String, bool)> {
     let c: Vec<char> = text.chars().collect();
     let mut args = Vec::new();
     let mut i = 0;
@@ -43,6 +49,7 @@ pub fn split_program_args(text: &str) -> Vec<String> {
         }
         let mut arg = String::new();
         let mut in_quote = false;
+        let mut quoted = false;
         while i < c.len() {
             let ch = c[i];
             if ch == '\\' {
@@ -63,6 +70,7 @@ pub fn split_program_args(text: &str) -> Vec<String> {
                 continue;
             }
             if ch == '"' {
+                quoted = true;
                 if in_quote && c.get(i + 1) == Some(&'"') {
                     arg.push('"');
                     i += 2;
@@ -78,7 +86,7 @@ pub fn split_program_args(text: &str) -> Vec<String> {
             arg.push(ch);
             i += 1;
         }
-        args.push(arg);
+        args.push((arg, quoted));
     }
     args
 }
@@ -129,6 +137,16 @@ mod tests {
         assert_eq!(split_program_args(r#"a "b c" d\"e "f\\" g\\h"#), ["a", "b c", "d\"e", "f\\", "g\\\\h"]);
         assert_eq!(split_program_args(r#""say ""hi""""#), ["say \"hi\""]);
         assert_eq!(split_program_args(r#""" x"#), ["", "x"]);
+    }
+
+    #[test]
+    fn splitting_tells_which_arguments_were_quoted() {
+        // An escaped quote (`\"`) is a literal character, not quoting.
+        let split = split_program_args_quoted(r#"*.md "*.md" a"*"b \"x \\"y""#);
+        let flags: Vec<bool> = split.iter().map(|(_, q)| *q).collect();
+        assert_eq!(flags, [false, true, true, false, true]);
+        assert_eq!(split[0].0, "*.md");
+        assert_eq!(split[2].0, "a*b");
     }
 
     #[test]

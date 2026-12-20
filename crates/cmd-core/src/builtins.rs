@@ -6,6 +6,7 @@ use crate::expand;
 use crate::host::{Host, LinkKind};
 use crate::interp::{Dialect, Flow, Interpreter, Io, parse_int, strip_quotes};
 use crate::parse::is_delim;
+use crate::registry::{Data, KeyPath, Registry};
 use crate::winpath;
 
 /// Whether a path names the NUL device, which reads as an empty file.
@@ -33,6 +34,12 @@ const BUILTINS: &[&str] = &[
 /// Commands that exist only with command extensions (cmd.exe), not in COMMAND.COM.
 const EXTENSION_ONLY: &[&str] =
     &["ASSOC", "DPATH", "FTYPE", "MKLINK", "COLOR", "ENDLOCAL", "POPD", "PUSHD", "SETLOCAL", "START", "TITLE", "CHDIR"];
+
+/// The names of every internal command.
+#[cfg(test)]
+pub(crate) fn names() -> &'static [&'static str] {
+    BUILTINS
+}
 
 /// True when `name` is an internal command.
 pub fn is_builtin(name: &str, extensions: bool) -> bool {
@@ -104,6 +111,9 @@ impl<H: Host> Interpreter<H> {
         if !is_builtin(name, self.extensions) {
             return None;
         }
+        if crate::help::asks_for_help(rest) {
+            return Some(self.show_help(name, io));
+        }
         let flow = self.dispatch(name, rest, io)?;
         // In a `.cmd` file these clear ERRORLEVEL when they succeed; a `.bat` keeps it (spec §5.3).
         let clears = RESETS_ON_SUCCESS.contains(&name) || (CLEARS_IN_CMD.contains(&name) && self.in_cmd_file());
@@ -111,6 +121,19 @@ impl<H: Host> Interpreter<H> {
             self.errorlevel = 0;
         }
         Some(flow)
+    }
+
+    /// `command /?`: the command's usage instead of running it.
+    pub(crate) fn show_help(&mut self, name: &str, io: &Io) -> Flow {
+        match crate::help::text(name, self.dialect) {
+            Some(text) => {
+                for line in text.lines() {
+                    self.outln(io, line);
+                }
+                self.ok()
+            }
+            None => self.fail(io, &format!("This command is not supported by the help utility.  Try \"{name} /?\".")),
+        }
     }
 
     /// Whether the running batch file is a `.cmd` file.
@@ -136,6 +159,14 @@ impl<H: Host> Interpreter<H> {
             "POPD" => {
                 if let Some(dir) = self.dir_stack.pop() {
                     self.set_cwd(&dir);
+                    let depth = self.dir_stack.len() + 1;
+                    while let Some(&(at, drive)) = self.pushd_shares.last() {
+                        if at < depth {
+                            break;
+                        }
+                        self.pushd_shares.pop();
+                        let _ = self.host.map_share(drive, None);
+                    }
                 }
                 self.ok()
             }
@@ -501,6 +532,10 @@ impl<H: Host> Interpreter<H> {
             return self.ok();
         }
         let target = self.abs(&r);
+        if winpath::split_unc(&target).is_some() {
+            self.errln(io, &format!("'{r}'"));
+            return self.fail(io, "CMD does not support UNC paths as current directories.");
+        }
         if winpath::drive_of(&target).is_some_and(|d| !self.drive_usable(d, io)) {
             return Flow::Next;
         }
@@ -525,12 +560,34 @@ impl<H: Host> Interpreter<H> {
             }
             return self.ok();
         }
-        let target = self.abs(&r);
+        let mut target = self.abs(&r);
+        let mut mapped = None;
+        if let Some((server, share, rest)) = winpath::split_unc(&target) {
+            // cmd.exe puts the share on the first free letter counting down from Z:; Z: is the
+            // host's root here, so the count starts at Y:.
+            let taken: Vec<char> = self.host.drives().iter().map(|d| d.letter).collect();
+            let Some(letter) = ('D'..='Y').rev().find(|l| !taken.contains(l)) else {
+                return self.fail(io, "The system cannot find the path specified.");
+            };
+            let unc = format!("\\\\{server}\\{share}");
+            let rest = rest.to_string();
+            if self.host.map_share(letter, Some(&unc)).is_err() {
+                return self.fail(io, "The network name cannot be found.");
+            }
+            mapped = Some(letter);
+            target = winpath::normalize(&format!("{letter}:\\{rest}"));
+        }
         if winpath::drive_of(&target).is_some_and(|d| !self.drive_usable(d, io)) {
             return Flow::Next;
         }
         if !self.host.metadata(&target).is_some_and(|m| m.is_dir) {
+            if let Some(letter) = mapped {
+                let _ = self.host.map_share(letter, None);
+            }
             return self.fail(io, "The system cannot find the path specified.");
+        }
+        if let Some(letter) = mapped {
+            self.pushd_shares.push((self.dir_stack.len() + 1, letter));
         }
         let target = self.host.canonicalize(&target).unwrap_or(target);
         let old = self.cwd().to_string();
@@ -969,9 +1026,9 @@ impl<H: Host> Interpreter<H> {
     /// tables live in the session; there is no registry behind them.
     fn cmd_assoc(&mut self, rest: &str, io: &Io, file_types: bool) -> Flow {
         let r = rest.trim_matches(|c: char| c == ' ' || c == '\t');
-        let table = if file_types { &self.file_types } else { &self.associations };
         if r.is_empty() {
-            let lines: Vec<String> = table.values().map(|(k, v)| format!("{k}={v}")).collect();
+            let lines: Vec<String> =
+                self.class_table(file_types).into_values().map(|(k, v)| format!("{k}={v}")).collect();
             for l in lines {
                 self.outln(io, &l);
             }
@@ -982,18 +1039,21 @@ impl<H: Host> Interpreter<H> {
             None => (r, None),
         };
         let lower = key.to_lowercase();
-        let table = if file_types { &mut self.file_types } else { &mut self.associations };
         match value {
             Some("") => {
+                self.store_class(file_types, key, None);
+                let table = if file_types { &mut self.file_types } else { &mut self.associations };
                 table.remove(&lower);
                 self.ok()
             }
             Some(v) => {
+                self.store_class(file_types, key, Some(v));
+                let table = if file_types { &mut self.file_types } else { &mut self.associations };
                 table.insert(lower, (key.to_string(), v.to_string()));
                 self.outln(io, &format!("{key}={v}"));
                 self.ok()
             }
-            None => match table.get(&lower).cloned() {
+            None => match self.class_table(file_types).get(&lower).cloned() {
                 Some((k, v)) => {
                     self.outln(io, &format!("{k}={v}"));
                     self.ok()
@@ -1007,6 +1067,59 @@ impl<H: Host> Interpreter<H> {
                 None => self.fail(io, &format!("File association not found for extension {key}")),
             },
         }
+    }
+
+    /// The associations (`.ext` → file type) or file types (type → open command): the built-in
+    /// ones of this session, overridden by those the registry holds (spec §8).
+    fn class_table(&self, file_types: bool) -> std::collections::BTreeMap<String, (String, String)> {
+        let mut table = if file_types { self.file_types.clone() } else { self.associations.clone() };
+        let registry = self.host.registry_load().map(|t| Registry::from_reg(&t)).unwrap_or_default();
+        let Some(classes) = KeyPath::parse("HKCR").and_then(|p| registry.key(&p).cloned()) else { return table };
+        for class in &classes.subkeys {
+            let value = if file_types {
+                let open = ["shell", "open", "command"]
+                    .iter()
+                    .try_fold(class, |k, n| k.subkeys.iter().find(|s| s.name.eq_ignore_ascii_case(n)));
+                open.and_then(|k| k.value("")).filter(|_| !class.name.starts_with('.'))
+            } else {
+                class.value("").filter(|_| class.name.starts_with('.'))
+            };
+            if let Some(Data::Sz(v) | Data::ExpandSz(v)) = value {
+                table.insert(class.name.to_lowercase(), (class.name.clone(), v.clone()));
+            }
+        }
+        table
+    }
+
+    /// Writes an association (`HKCR\.ext`, default value) or a file type's open command
+    /// (`HKCR\type\shell\open\command`, default value) into the registry; `None` removes it.
+    fn store_class(&mut self, file_types: bool, key: &str, value: Option<&str>) {
+        let mut registry = self.host.registry_load().map(|t| Registry::from_reg(&t)).unwrap_or_default();
+        let path = if file_types { format!("HKCR\\{key}\\shell\\open\\command") } else { format!("HKCR\\{key}") };
+        let Some(path) = KeyPath::parse(&path) else { return };
+        match value {
+            Some(v) => {
+                let data = if file_types { Data::ExpandSz(v.to_string()) } else { Data::Sz(v.to_string()) };
+                registry.create_key(&path).0.set_value("", data);
+            }
+            None if file_types => {
+                if let Some(k) = registry.key_mut(&path) {
+                    k.remove_value("");
+                }
+            }
+            None => {
+                registry.remove_key(&path);
+            }
+        }
+        let _ = self.host.registry_save(&registry.to_reg());
+    }
+
+    /// The command that opens a file of this extension, if its association has one.
+    pub(crate) fn open_command(&self, ext: &str) -> Option<String> {
+        let ext = ext.to_lowercase();
+        let (_, file_type) = self.class_table(false).get(&ext)?.clone();
+        let (_, command) = self.class_table(true).get(&file_type.to_lowercase())?.clone();
+        Some(command)
     }
 
     /// `MKLINK [[/D] | [/H] | [/J]] link target`
@@ -1063,41 +1176,96 @@ impl<H: Host> Interpreter<H> {
 
     fn cmd_start(&mut self, rest: &str, io: &Io) -> Flow {
         let mut args = split_batch_args(rest).into_iter().peekable();
-        if args.peek().is_some_and(|a| a.starts_with('"')) {
-            args.next(); // the window title
-        }
-        let mut wait = false;
+        let title = if args.peek().is_some_and(|a| a.starts_with('"')) {
+            args.next().map(|t| strip_quotes(&t).into_owned())
+        } else {
+            None
+        };
+        let (mut wait, mut here, mut dir) = (false, false, None);
         while let Some(a) = args.peek() {
             if !a.starts_with('/') {
                 break;
             }
             let upper = a.to_uppercase();
+            let a = a.clone();
             args.next();
             match upper.as_str() {
                 "/WAIT" => wait = true,
-                "/D" => {
-                    args.next();
-                }
+                "/B" => here = true,
+                "/D" => dir = args.next().map(|d| strip_quotes(&d).into_owned()),
+                // `/Dpath`, as cmd.exe also takes it.
+                _ if upper.starts_with("/D") => dir = Some(strip_quotes(&a[2..]).into_owned()),
                 _ => {}
             }
         }
+        let cwd = match dir {
+            Some(d) => {
+                let d = self.abs(&d);
+                if !self.host.metadata(&d).is_some_and(|m| m.is_dir) {
+                    // Recorded from cmd.exe, ERRORLEVEL included.
+                    self.errln(io, "The current directory is invalid.");
+                    self.errorlevel = 9084;
+                    self.last_code = 9084;
+                    return Flow::Next;
+                }
+                d
+            }
+            None => self.cwd().to_string(),
+        };
         let Some(program) = args.next() else { return self.ok() };
         let rest_args: Vec<String> = args.collect();
         let rest_text = format!(" {}", rest_args.join(" "));
         let bare = strip_quotes(&program).to_string();
-        match self.resolve(&bare) {
-            Some(path) => {
-                let ext = winpath::split_ext(winpath::file_name(&path)).1.to_ascii_lowercase();
-                if ext == ".bat" || ext == ".cmd" {
-                    let comspec = self.env.get("COMSPEC").unwrap_or("cmd").to_string();
-                    let text = format!(" /c {}{rest_text}", crate::argv::quote_arg(&path));
-                    return self.spawn(&comspec, &text, io, wait);
-                }
-                self.spawn(&path, &rest_text, io, wait)
+        if is_url(&bare) {
+            return self.open_document(&bare, &cwd, io);
+        }
+        let window = (!here).then(|| title.unwrap_or_else(|| bare.clone()));
+        let Some(path) = self.resolve_command(&bare) else {
+            // `start .`, `start report.pdf` in another folder: anything that exists opens.
+            let target = winpath::absolutize(&cwd, |d| self.cwd_of(d), &bare);
+            if self.host.metadata(&target).is_some() {
+                return self.open_document(&target, &cwd, io);
             }
-            None => self.fail(io, &format!("The system cannot find the file {bare}.")),
+            return self.fail(io, &format!("The system cannot find the file {bare}."));
+        };
+        let meta = self.host.metadata(&path);
+        let ext = winpath::split_ext(winpath::file_name(&path)).1.to_ascii_lowercase();
+        if meta.as_ref().is_some_and(|m| m.is_dir) || !(self.runnable_ext(&ext) || meta.is_some_and(|m| m.executable)) {
+            return self.open_document(&path, &cwd, io);
+        }
+        if ext == ".bat" || ext == ".cmd" {
+            let comspec = self.env.get("COMSPEC").unwrap_or("cmd").to_string();
+            let text = format!(" /c {}{rest_text}", crate::argv::quote_arg(&path));
+            return self.spawn_in(&comspec, &text, io, wait, &cwd, window);
+        }
+        self.spawn_in(&path, &rest_text, io, wait, &cwd, window)
+    }
+
+    /// Whether an extension names a program by itself: one of PATHEXT's, or a Windows program.
+    pub(crate) fn runnable_ext(&self, ext: &str) -> bool {
+        let pathext = self.env.get("PATHEXT").unwrap_or(".COM;.EXE;.BAT;.CMD").to_ascii_lowercase();
+        !ext.is_empty() && (pathext.split(';').any(|e| e == ext) || [".exe", ".com", ".bat", ".cmd"].contains(&ext))
+    }
+
+    /// Hands a document, folder or URL to the desktop.
+    fn open_document(&mut self, target: &str, cwd: &str, io: &Io) -> Flow {
+        match self.host.open_document(target, cwd) {
+            Ok(()) => self.ok(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                self.fail(io, &format!("The system cannot find the file {}.", winpath::file_name(target)))
+            }
+            Err(_) => self.fail(io, "No application is associated with the specified file for this operation."),
         }
     }
+}
+
+/// `https://…`, `mailto:…`: a scheme of two or more letters, so `C:` stays a drive.
+fn is_url(s: &str) -> bool {
+    s.split_once(':').is_some_and(|(scheme, _)| {
+        scheme.len() >= 2
+            && scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+            && scheme.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+    })
 }
 
 use std::io::Write as _;

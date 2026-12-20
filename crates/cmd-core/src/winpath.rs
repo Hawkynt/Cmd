@@ -20,9 +20,26 @@ pub fn drive_of(path: &str) -> Option<char> {
     split_drive(path).0
 }
 
+/// Splits a UNC path `\\server\share\rest` into server, share and the rest (without its leading
+/// separator). Device paths (`\\?\`, `\\.\`) are not UNC paths.
+pub fn split_unc(path: &str) -> Option<(&str, &str, &str)> {
+    let mut chars = path.chars();
+    if !(chars.next().is_some_and(is_sep) && chars.next().is_some_and(is_sep)) {
+        return None;
+    }
+    let body = &path[2..];
+    let (server, after) = body.split_once(is_sep)?;
+    let (share, rest) = after.split_once(is_sep).unwrap_or((after, ""));
+    let valid = |s: &str| !s.is_empty() && s != "." && s != "?";
+    (valid(server) && valid(share)).then_some((server, share, rest))
+}
+
 /// Resolves `path` against the current directory of its drive. `cwd_of` yields the current
 /// directory (`X:\...`) of a drive; `current` is the current drive's directory.
 pub fn absolutize(current: &str, cwd_of: impl Fn(char) -> String, path: &str) -> String {
+    if split_unc(path).is_some() {
+        return normalize(path);
+    }
     let (drive, rest) = split_drive(path);
     let base = match drive {
         Some(d) if Some(d) == drive_of(current) => current.to_string(),
@@ -42,6 +59,13 @@ pub fn absolutize(current: &str, cwd_of: impl Fn(char) -> String, path: &str) ->
 /// Normalizes an absolute path: one backslash between components, `.` and `..` resolved, the
 /// drive letter upper-cased, and a trailing separator kept only for the root.
 pub fn normalize(path: &str) -> String {
+    if let Some((server, share, rest)) = split_unc(path) {
+        // `..` stops at the share, as it stops at a drive's root.
+        let rest = normalize(&format!("C:\\{rest}"));
+        let rest = rest[3..].trim_start_matches('\\');
+        let tail = if rest.is_empty() { String::new() } else { format!("\\{rest}") };
+        return format!("\\\\{server}\\{share}{tail}");
+    }
     let (drive, rest) = split_drive(path);
     let mut parts: Vec<&str> = Vec::new();
     for part in rest.split(is_sep) {
@@ -121,6 +145,16 @@ pub fn wildcard_match(pattern: &str, name: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn unc_paths_keep_their_server_and_share() {
+        assert_eq!(super::split_unc(r"\\files\deploy\a\b"), Some(("files", "deploy", r"a\b")));
+        assert_eq!(super::split_unc("//files/deploy"), Some(("files", "deploy", "")));
+        assert_eq!(super::split_unc(r"\\?\C:\x"), None);
+        assert_eq!(super::split_unc(r"\\files"), None);
+        assert_eq!(super::normalize(r"\\files\deploy\a\..\..\b\"), r"\\files\deploy\b");
+        assert_eq!(super::absolutize(r"C:\work", |_| String::new(), "//files/deploy/x"), r"\\files\deploy\x");
+    }
+
     use super::*;
 
     fn cwd(d: char) -> String {

@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::io::{BufRead, Cursor, Read, Write};
 use std::rc::Rc;
 
-use crate::argv::{split_batch_args, split_program_args};
+use crate::argv::{split_batch_args, split_program_args, split_program_args_quoted};
 use crate::ast::*;
 use crate::env::Environment;
 use crate::expand::{self, Expander};
@@ -195,6 +195,8 @@ pub struct Interpreter<H: Host> {
     locals: Vec<LocalState>,
     pub(crate) for_vars: Vec<(char, String)>,
     pub(crate) dir_stack: Vec<String>,
+    /// Drives `PUSHD` put a UNC share on, with the depth of the directory stack that pushed them.
+    pub(crate) pushd_shares: Vec<(usize, char)>,
     pub(crate) command_line: String,
     rng: Cell<u32>,
     exit: Option<i32>,
@@ -233,6 +235,7 @@ impl<H: Host> Interpreter<H> {
             locals: Vec::new(),
             for_vars: Vec::new(),
             dir_stack: Vec::new(),
+            pushd_shares: Vec::new(),
             command_line: options.command_line,
             rng: Cell::new(seed),
             exit: None,
@@ -323,6 +326,8 @@ impl<H: Host> Interpreter<H> {
                 self.host.console_write(false, prompt.as_bytes());
             }
             let Some(mut text) = self.host.console_edit_line(&self.cwd) else { break };
+            // An interrupt while the line was typed belongs to the line editor, not to the line.
+            self.host.take_interrupt();
             while parse::parse_line(&expand::percent(&text, false, self)) == Err(ParseError::Incomplete) {
                 self.host.console_write(false, b"More? ");
                 match self.host.console_read_line() {
@@ -520,6 +525,36 @@ impl<H: Host> Interpreter<H> {
         }
     }
 
+    /// Ctrl+C in a batch file: `Terminate batch job (Y/N)?` on the console until Y or N; true for
+    /// Y, or when the console has no more input (spec §8, "Interrupting a batch file").
+    fn ask_terminate(&mut self) -> bool {
+        let nl = self.host.newline();
+        // COMMAND.COM's message 224 (COMMAND.SKL, MS-DOS 4.0): CR LF, then the question.
+        let question = if self.dialect == Dialect::Command {
+            format!("{nl}Terminate batch job (Y/N)?")
+        } else {
+            "Terminate batch job (Y/N)? ".to_string()
+        };
+        loop {
+            self.host.console_write(false, question.as_bytes());
+            let answer = match self.host.console_read_key(None) {
+                Key::Pressed(c) if c.eq_ignore_ascii_case(&'y') => Some(true),
+                Key::Pressed(c) if c.eq_ignore_ascii_case(&'n') => Some(false),
+                Key::Pressed(_) => None,
+                Key::TimedOut | Key::End => Some(true),
+            };
+            let shown = match answer {
+                Some(true) => format!("Y{nl}"),
+                Some(false) => format!("N{nl}"),
+                None => nl.to_string(),
+            };
+            self.host.console_write(false, shown.as_bytes());
+            if let Some(yes) = answer {
+                return yes;
+            }
+        }
+    }
+
     fn echo_command(&mut self, text: &str) {
         let nl = self.host.newline();
         let shown = text.trim_start().replace('\n', nl);
@@ -629,6 +664,9 @@ impl<H: Host> Interpreter<H> {
     /// Executes a node.
     pub fn exec(&mut self, node: &Node, io: &Io) -> Flow {
         if self.broken_pipe.is_some() {
+            return Flow::Abort;
+        }
+        if self.host.take_interrupt() && (!self.in_batch() || self.ask_terminate()) {
             return Flow::Abort;
         }
         match node {
@@ -1147,11 +1185,7 @@ impl<H: Host> Interpreter<H> {
         {
             return self.change_drive(bare.as_bytes()[0] as char, io);
         }
-        // `cmd` is always there on Windows; here it is this interpreter (COMSPEC) when PATH has none.
-        let found = self.resolve(&bare).or_else(|| {
-            let stem = winpath::split_ext(&bare).0.to_ascii_lowercase();
-            (stem == "cmd" || stem == "command").then(|| self.lookup("COMSPEC")).flatten()
-        });
+        let found = self.resolve_command(&bare);
         let windows_ext = |p: &str| {
             let ext = winpath::split_ext(winpath::file_name(p)).1.to_ascii_lowercase();
             [".exe", ".com", ".bat", ".cmd"].contains(&ext.as_str())
@@ -1167,6 +1201,13 @@ impl<H: Host> Interpreter<H> {
         if let Some(applet) = applet {
             // Under COMMAND the DOS tool wins over a Windows one of the same name (CHOICE /T:c,nn).
             if self.dialect == Dialect::Command || !found.as_deref().is_some_and(windows_ext) {
+                let name = winpath::file_name(&bare).to_string();
+                if crate::help::asks_for_help(rest) && !name.to_ascii_uppercase().starts_with("SMARTDRV") {
+                    // A tool's usage sets ERRORLEVEL 0; a built-in's leaves it alone.
+                    let flow = self.show_help(&name, io);
+                    self.errorlevel = self.last_code;
+                    return flow;
+                }
                 return applet(self, rest, io);
             }
         }
@@ -1198,20 +1239,58 @@ impl<H: Host> Interpreter<H> {
             }
             return Flow::Chain { script, arg0: name.to_string(), args: rest.to_string() };
         }
+        // A document runs through the open command of its association (spec §6, ASSOC/FTYPE).
+        if !self.runnable_ext(&ext)
+            && !self.host.metadata(&path).is_some_and(|m| m.executable)
+            && let Some(command) = self.open_command(&ext)
+        {
+            let line = open_command_line(&command, &path, rest);
+            let ext_on = self.extensions;
+            let (program, args) = crate::parse::split_command(&line, |n| crate::builtins::is_builtin(n, ext_on));
+            let (program, args) = (strip_quotes(program).into_owned(), args.to_string());
+            return self.run_command(&program, &args, io, via_call);
+        }
         self.spawn(&path, rest, io, true)
     }
 
+    /// Finds a program as a command line names it: [`resolve`](Self::resolve), and `cmd` or
+    /// `command`, always there on Windows, is this interpreter (COMSPEC) when PATH has none.
+    pub(crate) fn resolve_command(&self, name: &str) -> Option<String> {
+        self.resolve(name).or_else(|| {
+            let stem = winpath::split_ext(name).0.to_ascii_lowercase();
+            (stem == "cmd" || stem == "command").then(|| self.lookup("COMSPEC")).flatten()
+        })
+    }
+
     pub(crate) fn spawn(&mut self, path: &str, rest: &str, io: &Io, wait: bool) -> Flow {
+        let cwd = self.cwd.clone();
+        self.spawn_in(path, rest, io, wait, &cwd, None)
+    }
+
+    /// Starts a program in the folder `cwd`, in a window of its own with the given title if
+    /// `window` is set (`START`).
+    pub(crate) fn spawn_in(
+        &mut self,
+        path: &str,
+        rest: &str,
+        io: &Io,
+        wait: bool,
+        cwd: &str,
+        window: Option<String>,
+    ) -> Flow {
+        let (args, quoted) = split_program_args_quoted(rest).into_iter().unzip();
         let request = SpawnRequest {
             program: path.to_string(),
-            args: split_program_args(rest),
+            args,
+            quoted,
             raw_args: rest.to_string(),
-            cwd: self.cwd.clone(),
+            cwd: cwd.to_string(),
             env: self.env.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
             stdin: io.stdin.clone(),
             stdout: io.stdout.clone(),
             stderr: io.stderr.clone(),
             wait,
+            window,
         };
         if let (Some(children), true) = (&io.background, wait) {
             match self.host.spawn_background(request) {
@@ -1220,11 +1299,7 @@ impl<H: Host> Interpreter<H> {
                     self.errorlevel = 0;
                     self.last_code = 0;
                 }
-                Err(e) => {
-                    self.errln(io, &format!("{}: {e}", winpath::file_name(path)));
-                    self.errorlevel = 9009;
-                    self.last_code = 9009;
-                }
+                Err(e) => self.spawn_failed(path, &e, io),
             }
             return Flow::Next;
         }
@@ -1233,13 +1308,44 @@ impl<H: Host> Interpreter<H> {
                 self.errorlevel = code;
                 self.last_code = code;
             }
-            Err(e) => {
-                self.errln(io, &format!("{}: {e}", winpath::file_name(path)));
-                self.errorlevel = 9009;
-                self.last_code = 9009;
-            }
+            Err(e) => self.spawn_failed(path, &e, io),
         }
         Flow::Next
+    }
+
+    /// Reports a program that could not be started in cmd.exe's words, never with the host's
+    /// error number (spec §5.4).
+    fn spawn_failed(&mut self, path: &str, e: &std::io::Error, io: &Io) {
+        let name = winpath::file_name(path).to_string();
+        // cmd.exe's ERRORLEVEL after a failed start is the Windows error code.
+        let code = match e.kind() {
+            std::io::ErrorKind::PermissionDenied => {
+                self.errln(io, "Access is denied.");
+                5
+            }
+            std::io::ErrorKind::NotFound => {
+                self.errln(io, &format!("'{name}' is not recognized as an internal or external command,"));
+                self.errln(io, "operable program or batch file.");
+                9009
+            }
+            // A message of our own (a Windows program with no CMD_EXE_RUNNER) says what to do.
+            _ if e.raw_os_error().is_none() => {
+                self.errln(io, &format!("{name}: {e}"));
+                9009
+            }
+            // Not a program this machine runs: Windows' ERROR_EXE_MACHINE_TYPE_MISMATCH.
+            _ => {
+                self.errln(
+                    io,
+                    &format!(
+                        "This version of {path} is not compatible with the version of Windows you're running. Check your computer's system information and then contact the software publisher."
+                    ),
+                );
+                216
+            }
+        };
+        self.errorlevel = code;
+        self.last_code = code;
     }
 
     /// Finds a program: the current directory, then each PATH entry; PATHEXT extensions first,
@@ -1874,6 +1980,39 @@ fn read_one_line(reader: &mut dyn BufRead) -> Option<String> {
 /// The identity of a shared file, to tell which pipe broke.
 fn sink_id(f: &SharedFile) -> usize {
     Rc::as_ptr(f) as *const () as usize
+}
+
+/// An association's open command for a file: `%1` and `%L` become the file's full path, `%*` the
+/// arguments, `%2`…`%9` single arguments.
+fn open_command_line(command: &str, path: &str, rest: &str) -> String {
+    let args = split_program_args(rest);
+    let mut out = String::new();
+    let mut chars = command.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '%' {
+            out.push(c);
+            continue;
+        }
+        match chars.peek().copied() {
+            Some('1' | 'l' | 'L') => {
+                chars.next();
+                out.push_str(path);
+            }
+            Some('*') => {
+                // cmd.exe keeps the arguments' leading separator: `[%*]` gives `[ a b]`.
+                chars.next();
+                out.push_str(rest);
+            }
+            Some(d @ '2'..='9') => {
+                chars.next();
+                if let Some(a) = args.get(d as usize - '2' as usize) {
+                    out.push_str(a);
+                }
+            }
+            _ => out.push('%'),
+        }
+    }
+    out
 }
 
 #[cfg(test)]

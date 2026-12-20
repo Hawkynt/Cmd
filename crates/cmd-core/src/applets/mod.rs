@@ -57,6 +57,7 @@ pub fn lookup<H: Host>(name: &str, dialect: Dialect) -> Option<Applet<H>> {
         "mode" => Some(console::mode),
         "doskey" => Some(console::doskey),
         "replace" => Some(replace::replace),
+        "help" => Some(help),
         _ => None,
     };
     both.or(match dialect {
@@ -96,6 +97,30 @@ pub fn lookup<H: Host>(name: &str, dialect: Dialect) -> Option<Applet<H>> {
             _ => None,
         },
     })
+}
+
+/// `HELP [command]`: the list of commands, or the usage of one.
+fn help<H: Host>(me: &mut Interpreter<H>, rest: &str, io: &Io) -> Flow {
+    let args = split_program_args(rest);
+    let Some(name) = args.first() else {
+        let (dialect, ext) = (me.dialect, me.extensions);
+        let index =
+            crate::help::index(dialect, |n| crate::builtins::is_builtin(n, ext) || lookup::<H>(n, dialect).is_some());
+        for line in index.lines() {
+            me.outln(io, line);
+        }
+        // help.exe ends with 1 after a usage, and 0 after it declined a name.
+        return done(me, 1);
+    };
+    let known = crate::builtins::is_builtin(name, me.extensions) || lookup::<H>(name, me.dialect).is_some();
+    if known && let Some(text) = crate::help::text(name, me.dialect) {
+        for line in text.lines() {
+            me.outln(io, line);
+        }
+        return done(me, 1);
+    }
+    me.outln(io, &format!("This command is not supported by the help utility.  Try \"{name} /?\"."));
+    done(me, 0)
 }
 
 /// `LH [/L:…] [/S] program args`: runs the program; there is no upper memory to load it into.
@@ -477,10 +502,43 @@ fn sort<H: Host>(me: &mut Interpreter<H>, rest: &str, io: &Io) -> Flow {
 /// `MORE [files]`: passes the text through (no paging when not interactive).
 fn more<H: Host>(me: &mut Interpreter<H>, rest: &str, io: &Io) -> Flow {
     let files: Vec<String> = split_program_args(rest).into_iter().filter(|a| !a.starts_with('/')).collect();
+    let mut pager = match (&io.stdout, me.host.is_interactive(), me.host.console_size()) {
+        (crate::host::Sink::Console, true, Some((columns, rows))) => Some(Pager::new(columns, rows)),
+        _ => None,
+    };
     match inputs(me, &files, io) {
         Ok(sources) => {
-            for mut input in sources {
+            'files: for mut input in sources {
                 while let Some(line) = input.next(me, io) {
+                    let Some(p) = pager.as_mut() else {
+                        me.outln(io, &line);
+                        continue;
+                    };
+                    if p.skip > 0 {
+                        p.skip -= 1;
+                        p.line += 1;
+                        continue;
+                    }
+                    let rows = p.rows_of(&line);
+                    if p.used > 0 && p.used + rows > p.budget {
+                        match ask_more(me, io, p) {
+                            Answer::Go => {}
+                            Answer::NextFile => continue 'files,
+                            Answer::Quit => break 'files,
+                            Answer::Free => pager = None,
+                        }
+                        if let Some(p) = pager.as_mut()
+                            && p.skip > 0
+                        {
+                            p.skip -= 1;
+                            p.line += 1;
+                            continue;
+                        }
+                    }
+                    if let Some(p) = pager.as_mut() {
+                        p.used += rows;
+                        p.line += 1;
+                    }
                     me.outln(io, &line);
                 }
             }
@@ -489,6 +547,112 @@ fn more<H: Host>(me: &mut Interpreter<H>, rest: &str, io: &Io) -> Flow {
         Err(f) => {
             me.errln(io, &format!("Cannot access file {}", me.abs(&f)));
             done(me, 1)
+        }
+    }
+}
+
+/// Where MORE stands on the console: what the screen holds since the last prompt.
+struct Pager {
+    width: usize,
+    /// Rows a screenful holds: the console height less the prompt's row.
+    page: usize,
+    /// Rows allowed before the next prompt.
+    budget: usize,
+    used: usize,
+    /// Lines to drop before output goes on (`S n`).
+    skip: usize,
+    /// Lines read so far (`=`).
+    line: usize,
+}
+
+impl Pager {
+    fn new(columns: u16, rows: u16) -> Self {
+        let page = usize::from(rows).saturating_sub(1).max(1);
+        Self { width: usize::from(columns).max(1), page, budget: page, used: 0, skip: 0, line: 0 }
+    }
+
+    /// The console rows a line takes: a line longer than the width wraps onto several.
+    fn rows_of(&self, line: &str) -> usize {
+        line.chars().count().div_ceil(self.width).max(1)
+    }
+}
+
+enum Answer {
+    Go,
+    NextFile,
+    Quit,
+    /// The console has no more keys: the rest goes out unpaged.
+    Free,
+}
+
+/// Shows the prompt, waits for a key and erases the prompt again.
+fn ask_more<H: Host>(me: &mut Interpreter<H>, io: &Io, p: &mut Pager) -> Answer {
+    use crate::host::Key;
+    let mut prompt = "-- More --".to_string();
+    loop {
+        me.out(io, &prompt);
+        let key = me.host.console_read_key(None);
+        let erase = format!("\r{}\r", " ".repeat(prompt.chars().count()));
+        let key = match key {
+            Key::Pressed(c) => c,
+            Key::TimedOut => continue,
+            Key::End => {
+                me.out(io, &erase);
+                return Answer::Free;
+            }
+        };
+        match key.to_ascii_uppercase() {
+            ' ' => {
+                me.out(io, &erase);
+                (p.used, p.budget) = (0, p.page);
+                return Answer::Go;
+            }
+            '\r' | '\n' => {
+                me.out(io, &erase);
+                (p.used, p.budget) = (0, 1);
+                return Answer::Go;
+            }
+            'Q' => {
+                me.out(io, &erase);
+                return Answer::Quit;
+            }
+            'F' => {
+                me.out(io, &erase);
+                (p.used, p.budget) = (0, p.page);
+                return Answer::NextFile;
+            }
+            '=' => {
+                me.out(io, &erase);
+                prompt = format!("-- More [Line: {}] --", p.line);
+            }
+            'P' | 'S' => {
+                me.out(io, &erase);
+                me.out(io, "Lines: ");
+                let n = read_number(me, io);
+                me.out(io, &format!("\r{}\r", " ".repeat("Lines: ".len() + n.to_string().len())));
+                if key.eq_ignore_ascii_case(&'P') {
+                    (p.used, p.budget) = (0, n.max(1));
+                } else {
+                    (p.used, p.budget, p.skip) = (0, p.page, n);
+                }
+                return Answer::Go;
+            }
+            _ => me.out(io, &erase),
+        }
+    }
+}
+
+/// Digits typed at MORE's `Lines:` prompt, up to Enter.
+fn read_number<H: Host>(me: &mut Interpreter<H>, io: &Io) -> usize {
+    let mut n = 0usize;
+    loop {
+        match me.host.console_read_key(None) {
+            crate::host::Key::Pressed(c) if c.is_ascii_digit() => {
+                me.out(io, &c.to_string());
+                n = n.saturating_mul(10).saturating_add(c as usize - '0' as usize);
+            }
+            crate::host::Key::Pressed('\r' | '\n') | crate::host::Key::End => return n,
+            _ => {}
         }
     }
 }
@@ -522,10 +686,13 @@ fn where_<H: Host>(me: &mut Interpreter<H>, rest: &str, io: &Io) -> Flow {
     done(me, if found { 0 } else { 1 })
 }
 
-/// `TIMEOUT /T seconds [/NOBREAK]`
+/// `TIMEOUT [/T] seconds [/NOBREAK]` (spec §6): counts down once per second, rewriting the number in
+/// place; a key ends the wait unless `/NOBREAK`; `-1` waits for a key. Standard input must be the
+/// console.
 fn timeout<H: Host>(me: &mut Interpreter<H>, rest: &str, io: &Io) -> Flow {
     let args = split_program_args(rest);
     let mut seconds: Option<i64> = None;
+    let mut nobreak = false;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         let upper = a.to_uppercase();
@@ -533,6 +700,8 @@ fn timeout<H: Host>(me: &mut Interpreter<H>, rest: &str, io: &Io) -> Flow {
             seconds = it.next().and_then(|s| s.parse().ok());
         } else if let Some(v) = upper.strip_prefix("/T:") {
             seconds = v.parse().ok();
+        } else if upper == "/NOBREAK" {
+            nobreak = true;
         } else if !upper.starts_with('/') {
             seconds = a.parse().ok();
         }
@@ -542,12 +711,36 @@ fn timeout<H: Host>(me: &mut Interpreter<H>, rest: &str, io: &Io) -> Flow {
         me.errln(io, "Type \"TIMEOUT /?\" for usage.");
         return done(me, 1);
     };
-    me.outln(io, "");
-    me.out(io, &format!("Waiting for {seconds} seconds, press a key to continue ..."));
-    if seconds > 0 {
-        me.host.sleep(seconds as u64 * 1000);
+    if !matches!(io.stdin, crate::host::Source::Console) || !me.host.is_interactive() {
+        me.errln(io, "ERROR: Input redirection is not supported, exiting the process immediately.");
+        return done(me, 1);
     }
-    me.outln(io, "0");
+    me.outln(io, "");
+    if seconds < 0 {
+        me.out(io, "Press any key to continue ...");
+        while matches!(me.host.console_read_key(None), crate::host::Key::TimedOut) {}
+        me.outln(io, "");
+        return done(me, 0);
+    }
+    let quit = if nobreak { "press CTRL+C to quit ..." } else { "press a key to continue ..." };
+    let width = seconds.to_string().len();
+    me.out(io, &format!("Waiting for {seconds} seconds, {quit}"));
+    // The number sits before ", press": rewrite it in place, right-aligned in its first width.
+    let tail = format!(" seconds, {quit}").chars().count();
+    for left in (0..seconds).rev() {
+        if nobreak {
+            me.host.sleep(1000);
+        } else {
+            match me.host.console_read_key(Some(1000)) {
+                crate::host::Key::Pressed(_) => break,
+                crate::host::Key::TimedOut => {}
+                crate::host::Key::End => me.host.sleep(1000),
+            }
+        }
+        let back = "\u{8}".repeat(tail + width);
+        me.out(io, &format!("{back}{left:>width$} seconds, {quit}"));
+    }
+    me.outln(io, "");
     done(me, 0)
 }
 

@@ -395,6 +395,10 @@ impl Host for OsHost {
         crate::processes::list()
     }
 
+    fn take_interrupt(&mut self) -> bool {
+        crate::interrupt::take()
+    }
+
     fn console_read_key(&mut self, timeout_ms: Option<u64>) -> Key {
         crate::keys::read_key(timeout_ms)
     }
@@ -604,6 +608,36 @@ impl Host for OsHost {
         }
     }
 
+    fn open_document(&mut self, target: &str, cwd: &str) -> io::Result<()> {
+        let cwd = self.host_path(cwd)?;
+        let is_path =
+            cmd_core::winpath::split_drive(target).0.is_some() || cmd_core::winpath::split_unc(target).is_some();
+        if is_path {
+            let path = self.host_path(target)?;
+            if !path.exists() {
+                return Err(io::ErrorKind::NotFound.into());
+            }
+            crate::desktop::open(path.as_os_str(), &cwd)
+        } else {
+            crate::desktop::open(std::ffi::OsStr::new(target), &cwd)
+        }
+    }
+
+    fn map_share(&mut self, drive: char, share: Option<&str>) -> io::Result<()> {
+        // On Windows `subst` takes a UNC path as it takes a folder.
+        if cfg!(windows) {
+            return self.substitute(drive, share);
+        }
+        match share {
+            Some(unc) => {
+                let dir = self.drives.resolve(unc).filter(|d| d.is_dir()).ok_or(io::ErrorKind::NotFound)?;
+                if self.drives.substitute(drive, &dir) { Ok(()) } else { Err(io::ErrorKind::AlreadyExists.into()) }
+            }
+            None if self.drives.unsubstitute(drive) => Ok(()),
+            None => Err(io::ErrorKind::NotFound.into()),
+        }
+    }
+
     fn substitutions(&self) -> Vec<(char, String)> {
         // `subst.exe` lists `R:\: => C:\dir`.
         if cfg!(windows) {
@@ -789,7 +823,34 @@ impl OsHost {
         if is_this_interpreter(&program) {
             cmd.arg(crate::RAW_ARGS).arg(request.raw_args.trim_start());
         } else {
-            cmd.args(request.args.iter().map(|a| self.translate_arg(a, &cwd)));
+            // A native program gets its wildcards expanded; a Windows program expands its own.
+            let glob = ext != "exe"
+                && ext != "com"
+                && !request.env.iter().any(|(k, v)| k.eq_ignore_ascii_case("CMD_GLOB") && v.trim() == "0");
+            for (i, arg) in request.args.iter().enumerate() {
+                let quoted = request.quoted.get(i).copied().unwrap_or(true);
+                let names = glob
+                    .then(|| crate::glob::expand(arg, quoted, &request.cwd, &cwd, |w| self.drives.resolve(w)))
+                    .flatten();
+                match names {
+                    Some(names) => cmd.args(names),
+                    None => cmd.arg(self.translate_arg(arg, &cwd)),
+                };
+            }
+        }
+        // START without /B: a window of its own, through a terminal emulator (spec §8).
+        #[cfg(not(windows))]
+        if let Some(title) = &request.window {
+            let var =
+                |name: &str| request.env.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.clone());
+            let display = ["DISPLAY", "WAYLAND_DISPLAY"].iter().any(|v| var(v).is_some_and(|d| !d.is_empty()));
+            let host_path = std::env::var("PATH").ok();
+            let available = |name: &str| crate::desktop::on_path(name, host_path.as_deref());
+            if let Some(line) = crate::desktop::terminal(var("CMD_TERMINAL").as_deref(), display, available, title) {
+                let mut wrapped = Command::new(&line[0]);
+                wrapped.args(&line[1..]).arg(cmd.get_program()).args(cmd.get_args());
+                cmd = wrapped;
+            }
         }
         cmd.current_dir(&cwd);
         cmd.env_clear();
@@ -888,6 +949,9 @@ impl OsHost {
         {
             use std::os::unix::process::ExitStatusExt;
             if let Some(sig) = status.signal() {
+                if sig == libc::SIGINT {
+                    crate::interrupt::note();
+                }
                 return Ok(128 + sig);
             }
         }

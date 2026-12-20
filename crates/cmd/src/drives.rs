@@ -306,13 +306,23 @@ impl DriveMap {
         path
     }
 
+    /// Where a Windows path starts on the host: its drive's root, or a UNC share's folder (spec §8),
+    /// and the rest of the path below it.
+    fn start_of<'a>(&self, win: &'a str) -> Option<(PathBuf, &'a str)> {
+        #[cfg(not(windows))]
+        if let Some((server, share, rest)) = cmd_core::winpath::split_unc(win) {
+            return Some((crate::unc::find(server, share)?, rest));
+        }
+        let (drive, rest) = cmd_core::winpath::split_drive(win);
+        Some((self.root(drive?)?, rest))
+    }
+
     /// `Z:\home\me` → `/home/me` (no case resolution).
     pub fn to_host(&self, win: &str) -> Option<PathBuf> {
         if cfg!(windows) {
             return Some(PathBuf::from(win));
         }
-        let (drive, rest) = cmd_core::winpath::split_drive(win);
-        let mut path = self.root(drive?)?;
+        let (mut path, rest) = self.start_of(win)?;
         for part in rest.split(['\\', '/']).filter(|p| !p.is_empty()) {
             path.push(part);
         }
@@ -324,8 +334,7 @@ impl DriveMap {
         if cfg!(windows) {
             return Some(PathBuf::from(win));
         }
-        let (drive, rest) = cmd_core::winpath::split_drive(win);
-        let mut path = self.root(drive?)?;
+        let (mut path, rest) = self.start_of(win)?;
         let mut exists = true;
         for part in rest.split(['\\', '/']).filter(|p| !p.is_empty()) {
             path = self.through_joins(path);

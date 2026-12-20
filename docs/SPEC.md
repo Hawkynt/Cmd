@@ -53,6 +53,8 @@ changes beyond that is taken from COMMAND.COM's own source (MS-DOS 4.0, MIT, see
 | **drive map** | The host's table from drive letters to host directories, devices and disk images. |
 | **medium** | A floppy, portable disk or optical disc the host found, mounted or not. |
 | **drive state** | *ready* (its root can be read), *not ready* (a medium without a file system the host can reach) or *missing* (no such drive). |
+| **native program** | A host executable that is not a Windows program (no `.exe`/`.com`/`.bat`/`.cmd`), found by §5.4. |
+| **wildcard expansion** | Replacing an unquoted `*`/`?` argument of a native program by the names it matches (§8). |
 | **applet** | A Windows or DOS console tool reimplemented because Unix has no such tool, or one of that name doing something else (§7). |
 
 ## 3. Phases
@@ -202,6 +204,7 @@ Keywords are matched case-insensitively and only as whole words. The tree types 
 
 - `GOTO label` searches from the line after the current one to the end, then from the top. Labels
   compare case-insensitively up to the first delimiter. A missing label ends all batch processing.
+- An interrupt answered with Y ends all batch processing (§8).
 - `GOTO :EOF` and `EXIT /B [n]` leave the current frame; `EXIT [n]` ends the interpreter. Without
   `n`, the code is the current ERRORLEVEL.
 - `CALL :label args` pushes a frame on the same script (`%0` is `:label`); `CALL file.bat args`
@@ -265,7 +268,26 @@ wins (Windows' `choice.exe` does not take `/T:c,nn`). `cmd`/`command` not on `PA
 interpreter (`COMSPEC`). A tool named by a path that does not exist (`C:\DOS\SMARTDRV.EXE` in an
 `AUTOEXEC.BAT`, `%SystemRoot%\System32\xcopy.exe`) is the applet of that file name.
 
+A program that cannot be started is reported as cmd.exe reports it, never with the host's error
+number, and ERRORLEVEL is the Windows error code: a file without execute permission *Access is
+denied.* (5, inferred from the codes below rather than recorded); a file that is no program of this
+machine *This version of path is not compatible with the version of Windows you're running. Check
+your computer's system information and then contact the software publisher.* (216, recorded); a
+program that has gone *'x' is not recognized as an internal or external command, / operable program
+or batch file.* (9009).
+
 ## 6. Commands
+
+**Usage help.** Every internal command and every applet answers `/?` as its first argument with
+its usage instead of running; a built-in leaves ERRORLEVEL alone, a tool sets it to 0; `/?` after another argument is an ordinary argument
+(`echo x /?` prints `x /?`). `IF /?`, `FOR /?` and `REM /?` count too. `HELP` lists the commands of
+the dialect with a one-line summary each, `HELP x` equals `x /?` (both ERRORLEVEL 1, as help.exe), and a name without help reports
+*This command is not supported by the help utility.  Try "x /?".* on stdout (ERRORLEVEL 0). The texts are
+this implementation's own, written in cmd.exe's layout — a one-sentence summary, the syntax, then
+one entry per parameter or switch — and describe what this implementation does; COMMAND prints
+the same entries in a narrower column. They are not Microsoft's: no script matches on help
+output, and copying several hundred lines of Microsoft's prose is not ours to do. `SMARTDRV /?`
+keeps MS-DOS's own behaviour (§7).
 
 | Command | Status | Notes |
 | --- | :---: | --- |
@@ -276,7 +298,7 @@ interpreter (`COMSPEC`). A tool named by a path that does not exist (`C:\DOS\SMA
 | `FOR` | ✅ | Plain, `/D`, `/R`, `/L`, `/F` (`eol skip delims tokens usebackq`, strings, files, command output). |
 | `GOTO`, `CALL`, `SHIFT`, `EXIT` | ✅ | `SHIFT /n`. |
 | `REM`, `::` | ✅ | |
-| `CD`/`CHDIR`, `PUSHD`, `POPD`, `X:` | ✅ | One current directory per drive. A missing drive reports *The system cannot find the drive specified.*, a drive that is not ready *The device is not ready.* (ERRORLEVEL 1); COMMAND reports both as DOS did, *Invalid drive specification* and the critical-error prompt *Not ready reading drive A* / *Abort, Retry, Fail?* (`R` tries again, `A` and `F` give up). ⚠️ `PUSHD` of a UNC path does not map a drive. |
+| `CD`/`CHDIR`, `PUSHD`, `POPD`, `X:` | ✅ | One current directory per drive. A missing drive reports *The system cannot find the drive specified.*, a drive that is not ready *The device is not ready.* (ERRORLEVEL 1); COMMAND reports both as DOS did, *Invalid drive specification* and the critical-error prompt *Not ready reading drive A* / *Abort, Retry, Fail?* (`R` tries again, `A` and `F` give up). `PUSHD \\server\share[\dir]` puts the share on the first free letter counting down from `Y:` (cmd.exe starts at `Z:`, which is the host's root here) and changes to it; the `POPD` that leaves it takes the letter off again. An unreachable share reports *The network name cannot be found.*; `CD` of a UNC path prints the path as written in single quotes, then *CMD does not support UNC paths as current directories.* (ERRORLEVEL 1 both). |
 | `MD`/`MKDIR`, `RD`/`RMDIR` | ✅ | `MD` creates intermediate directories; `RD /S /Q`. |
 | `DEL`/`ERASE` | ✅ | `/S /Q`; asks before `*`; a miss does not set ERRORLEVEL. ⚠️ `/A`, `/P` ignored. |
 | `COPY` | ⚠️ | Files, wildcards, `a+b` concatenation. `/A` `/B` text modes ignored. |
@@ -286,8 +308,8 @@ interpreter (`COMSPEC`). A tool named by a path that does not exist (`C:\DOS\SMA
 | `PROMPT` | ✅ | cmd: `$P $G $L $B $Q $S $_ $$ $N $D $T $V $E $H $A $C $F $+ $M`; `$E` is ESC, so ANSI sequences colour the prompt. `$H` erases with BS SPACE BS; an unknown code ends the prompt (`a$xb` shows `a`). COMMAND knows MS-DOS 6.22's `$Q $$ $T $D $P $V $N $G $L $B $_ $E $H` only and shows nothing for any other code. A bare `PROMPT` restores `$P$G` (COMMAND: removes the variable, and the prompt is the drive and `>`). With ECHO ON a batch file shows the prompt before each command. Recorded from cmd.exe and MS-DOS 6.22. |
 | `PATH`, `TITLE`, `VER`, `VOL`, `CHCP`, `VERIFY`, `BREAK`, `CLS`, `COLOR`, `PAUSE` | ✅ | `VER` names the host's operating system in cmd's shape, `<system> [Version <version>]` (COMMAND: `<system> Version <version>`): `Arch Linux [Version 7.3.7-arch1]`, `macOS 15.1 [Version 24.1.0]`, on Windows its own `ver`. `COLOR` is accepted and ignored; `CHCP` reports 65001. |
 | `DATE`, `TIME` | ⚠️ | `/T` and display only; the clock is never set. US format. |
-| `START` | ⚠️ | Runs the program without waiting (`/WAIT` waits); no new window. |
-| `ASSOC`, `FTYPE` | ⚠️ | List all, show one, set (`.ext=type`, `type=command`), delete (`.ext=`). Seeded with cmd's own types (`.bat=batfile`, `batfile="%1" %*`, …). ⚠️ There is no registry: changes last for the session and do not make a file runnable by name. An unknown extension reports *File association not found for extension .x* (ERRORLEVEL 1), an unknown type *File type 'x' not found or no open command associated with it.* (ERRORLEVEL 2). |
+| `START` | ✅ | `START ["title"] [/D path] [/B] [/WAIT] [other switches] target [args]` runs the program without waiting (`/WAIT` waits) in the folder `/D` names (`/Dpath` too; a missing one: *The current directory is invalid.*, ERRORLEVEL 9084 as recorded). `cmd`/`command` not on `PATH` is this interpreter, as in §5.4. A URL (a scheme of two or more letters), a folder, or a file with neither a `PATHEXT`/Windows program extension nor the host's executable permission is opened with the desktop's associated program instead (§8); a target that does not exist reports *The system cannot find the file x.* (ERRORLEVEL 1). Without `/B` the program asks for a window of its own titled with the title (default: the target); the switches `/MIN /MAX /LOW … /AFFINITY /NODE` are accepted and ignored. |
+| `ASSOC`, `FTYPE` | ✅ | List all, show one, set (`.ext=type`, `type=command`), delete (`.ext=`). Seeded with cmd's own types (`.bat=batfile`, `batfile="%1" %*`, …). Changes are kept in the registry (§8) where Windows keeps them, `HKLM\SOFTWARE\Classes\.ext` (default value, `REG_SZ`) and `HKLM\SOFTWARE\Classes\type\shell\open\command` (default value, `REG_EXPAND_SZ`), so they last and `REG QUERY HKCR\.ext` agrees; the registry overrides the seeded ones. A file whose extension is neither in `PATHEXT` nor a Windows program's, that is not executable on the host, and whose association has an open command runs that command: `%1`/`%L` become the file's full path, `%*` the arguments with their leading separator (`[%*]` gives `[ a b]`), `%2`…`%9` single arguments. An unknown extension reports *File association not found for extension .x* (ERRORLEVEL 1), an unknown type *File type 'x' not found or no open command associated with it.* (ERRORLEVEL 2). |
 | `MKLINK` | ✅ | Symbolic link to a file, `/D` to a directory, `/H` hard link, `/J` junction (a directory symlink on Unix). Reports *symbolic link created for l <<===>> t*, *Hardlink created for …*, *Junction created for …*. A relative target stays relative. An existing link name reports *Cannot create a file when that file already exists.*; a missing argument or unknown switch *The syntax of the command is incorrect.* Both set ERRORLEVEL 1. |
 | `LH`, `LOADHIGH` | ✅ | COMMAND only: runs the rest of the line; there is no upper memory to load into. `/L:` and `/S` are skipped. |
 | `DPATH` | ✅ | `PATH`'s twin for `%DPATH%`: shows it, sets it, clears it with `DPATH ;`. Nothing on Unix searches it. |
@@ -313,9 +335,9 @@ other dialect the name falls through to program lookup like any unknown command.
 | `FIND` | ✅ | `/V /C /N /I`, files or stdin. |
 | `FINDSTR` | ⚠️ | `/I /V /L /R /B /E /X /N /M /C:`; regex `. * ^ $ [..] [^..] \< \> \x`. No `/S`, `/G`, `/F`. |
 | `SORT` | ⚠️ | Case-insensitive, `/R`. No `/+n`. |
-| `MORE` | ⚠️ | Passes text through; no paging. |
+| `MORE` | ✅ | When its output is the console of a terminal, stops after each screenful (console height − 1 rows; a line longer than the width counts as several) with `-- More --` and waits for a key: Space shows the next page, Enter the next line, `Q` ends, `F` goes on to the next file, `P n` shows the next n lines, `S n` skips n lines (both read `Lines: ` up to Enter), `=` shows the line number as `-- More [Line: n] --`. The prompt is erased with spaces before output continues. When the console has no more keys the rest goes out unpaged. Output that is not the console passes through unchanged. |
 | `WHERE` | ⚠️ | Current directory and `PATH`; no `/R`. |
-| `TIMEOUT` | ⚠️ | `/T n`, `/NOBREAK`; a key press does not cut it short. |
+| `TIMEOUT` | ✅ | `/T n` or `n` (−1…99999), `/NOBREAK`. Prints `Waiting for n seconds, press a key to continue ...` (`/NOBREAK`: `press CTRL+C to quit ...`) after an empty line and counts down in place, right-aligned in the width of n; a key ends it early, except under `/NOBREAK`. `-1` prints `Press any key to continue ...` and waits for a key. Input that is not a terminal is refused with *ERROR: Input redirection is not supported, exiting the process immediately.* and ERRORLEVEL 1. |
 | `CHOICE` | ✅ | `/C` choices (default `YN`), `/N`, `/CS`, `/T n /D c`, `/M text`. Prints `text [Y,N]?` and the key taken. On a Unix terminal a key is read without Enter; redirected input is read character by character, skipping characters that are not choices (at an interactive console with a beep, which never goes into the output; Wine writes a BEL into it). ERRORLEVEL is the 1-based index of the choice, 255 on a bad switch or at end of input. |
 | `XCOPY` | ⚠️ | `/S /E /I /Q /F /L /Y /-Y /C /H /T`; prints each source path and `n File(s) copied` (`/L`: `n File(s)`). Asks *Overwrite x (Yes/No/All)?* unless `/Y` or `COPYCMD=/Y`, and *Does x specify a file name or directory name on the target (F = file, D = directory)?* for a new target without `/I`. ERRORLEVEL 0 copied, 1 nothing to copy, 4 *File not found - x*. ⚠️ `/D /U /M /A /EXCLUDE` not yet. |
 | `ROBOCOPY` | ⚠️ | `src dst [file …]`, `/S /E /MIR /PURGE /MOV /MOVE /L /XF /XD /NJH /NJS /NFL /NDL /NP`; `/R /W /MT /Z /B /NS /NC /FP /TEE /LOG:` accepted. Copies files that are new or differ in size or time. The exit code is robocopy's bit mask: 1 copied, 2 extra files at the destination, 8 failures, 16 fatal (no source). ⚠️ The job header and summary are shorter than robocopy's. |
@@ -400,6 +422,35 @@ other dialect the name falls through to program lookup like any unknown command.
   takes it, so quotes and backslashes survive. For a native program, an argument that is an absolute path on a mapped drive is
   translated to the host path; a relative one containing `\` is translated when it names something
   that exists. Everything else is passed unchanged.
+- **Documents and windows.** `START` opens a document, folder or URL with `xdg-open` (Linux),
+  `open` (macOS) or Windows' own `start`; a failure reports *No application is associated with the
+  specified file for this operation.* A program started without `/B` gets a terminal window of its
+  own on Unix: `CMD_TERMINAL` names the emulator and the words that make it run a command
+  (`kitty --title {title} -e`, `{title}` standing for the title); otherwise, when `DISPLAY` or
+  `WAYLAND_DISPLAY` is set, the first of `x-terminal-emulator -T title -e`, `gnome-terminal
+  --title title --`, `konsole -p tabtitle=title -e` and `xterm -T title -e` found on `PATH`. With no
+  display and no `CMD_TERMINAL`, or no emulator, it runs in this terminal as with `/B`. `/WAIT`
+  waits for the emulator, and some (gnome-terminal) return before the program ends. On Windows the
+  program shares this console.
+- **UNC paths.** `\\server\share\…` is a path like any other: `DIR`, `TYPE`, redirections and
+  `PUSHD` reach it. On Windows the system resolves it; on Unix the share's folder is, in this order,
+  the one `CMD_UNC` names (`CMD_UNC=\\server\share=/mnt/share;…`, compared case-insensitively),
+  the mount point of a CIFS mount of `//server/share`, or GVFS's
+  `/run/user/<uid>/gvfs/smb-share:server=…,share=…`, which `gio mount smb://server/share` is asked
+  to create when it is missing (without a terminal, so a share that needs a password is
+  unreachable rather than asking). A share found is remembered for the session, and so is one
+  `gio` could not mount. `..` stops at the share as it stops at a drive's root.
+- **Wildcards for native programs.** A Windows program expands `*` and `?` in its own arguments; a
+  Unix program expects the shell to. So when the host starts a *native program* (not a batch file,
+  applet, built-in, or a `.exe`/`.com` run through `CMD_EXE_RUNNER`), an argument that holds `*` or
+  `?` in its last path component, was not quoted on the command line, and matches at least one entry
+  is replaced by its matches. The matches are sorted case-insensitively and keep the argument's own
+  spelling: a relative pattern gives relative names (with the directories as they are spelled on
+  disk), a drive path gives host paths, a Unix path (`/etc/*.conf`) stays one. An argument with no
+  match is passed unchanged. Names starting with `.` match only a pattern that starts with `.`.
+  Matching is case-insensitive and follows cmd's wildcard rules (`*.*` matches every name), as for
+  every path (*Case*). `CMD_GLOB=0` turns the expansion off. Windows hosts never expand: the
+  program's runtime does.
 - **Windows programs.** A `.exe`/`.com` is started through `CMD_EXE_RUNNER` (e.g. `wine`) when that
   variable is set; otherwise it is reported as not runnable.
 - **Line endings.** Output uses LF; on Windows CRLF.
@@ -412,7 +463,17 @@ other dialect the name falls through to program lookup like any unknown command.
   PgUp PgDn walk the history (`DOSKEY /HISTORY`), F1 and F3 copy from the last command, Tab and
   Shift+Tab complete file names in turn (quoted when they hold a blank), Ctrl+C cancels the line,
   Ctrl+D or Ctrl+Z ends the session. Ctrl+C while a program runs stops the program, not the shell.
-  ⚠️ A batch file running at the prompt is not offered *Terminate batch job (Y/N)?*.
+- **Interrupting a batch file.** Ctrl+C while a batch file runs ends the program in the foreground
+  (if any) and, before the next command, asks `Terminate batch job (Y/N)? ` (the terminal has
+  already shown `^C` in front of it, as cmd.exe's console does). `Y` ends every batch frame (as a
+  missing label does, §5.1) and returns to the prompt or ends `cmd /c`; `N` goes on with the next
+  command; any other key asks again (hypothesis, SS64's description; the console question cannot be
+  recorded by the corpus). The question goes to the console, never to a redirected stdout, and
+  ERRORLEVEL is left as it was. COMMAND asks MS-DOS's `Terminate batch job (Y/N)?` on a new line
+  (message 224 of `COMMAND.SKL`, MS-DOS 4.0). Outside a batch file Ctrl+C ends the rest of the
+  command line (a `FOR` loop typed at the prompt stops). Under `cmd /c` and `cmd script.bat` a
+  second Ctrl+C before the first was answered ends the interpreter at once (exit code 130), so a
+  long-running built-in can always be stopped.
 - **Ping.** `PING` to a target that is not loopback runs the host's `ping` with `LC_ALL=C`, one
   echo per line, and reads its lines back as events; the flags are translated per implementation
   (found once: `ping -V` naming *iputils*, else BusyBox; macOS and FreeBSD are BSD):
@@ -441,10 +502,11 @@ other dialect the name falls through to program lookup like any unknown command.
   lines read `name IN TYPE data`; not checked against a running systemd-resolved); without
   systemd-resolved the host cannot show its cache. The tests never run these tools: the plans are
   pure and checked on their own.
-- **Registry.** `REG` and `SETX` keep the registry as `.reg` text (*Windows Registry Editor Version
+- **Registry.** `REG`, `SETX`, `ASSOC` and `FTYPE` keep the registry as `.reg` text (*Windows Registry Editor Version
   5.00*) in `CMD_REGISTRY`, else `registry.reg` in `$XDG_CONFIG_HOME/cmd` (`~/.config/cmd`). A new
   session starts with the variables saved in `HKCU\Environment` that its environment lacks
-  (`%VAR%` in a `REG_EXPAND_SZ` resolved), as a new process on Windows gets them.
+  (`%VAR%` in a `REG_EXPAND_SZ` resolved), as a new process on Windows gets them. `HKCR` is a view of
+  `HKLM\SOFTWARE\Classes`, as on Windows for keys the user has not overridden.
 - **Console.** `MODE CON COLS= LINES=` asks the terminal to resize (`CSI 8 ; lines ; columns t`);
   `MODE CON` reports the terminal's size, 80 × 25 when there is none. `CLIP` writes to the file
   `CMD_CLIPBOARD` names when set, else uses `pbcopy` (macOS), `wl-copy` (Wayland), `xclip` or `xsel`

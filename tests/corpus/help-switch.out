@@ -1,0 +1,11 @@
+x /?
+dir=7
+set=7
+xcopy=0
+findstr=0
+for=7
+if=7
+help=1
+helpdir=1
+This command is not supported by the help utility.  Try "nosuch /?".
+helpnosuch=0

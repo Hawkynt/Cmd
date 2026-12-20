@@ -30,6 +30,26 @@ struct World {
     formats: Vec<(String, Option<String>, u32)>,
     erased: u64,
     killed: Vec<(u32, bool)>,
+    /// Ctrl+C arrives once stdout holds this many "tick" lines (each fires once, in order).
+    interrupt_at_ticks: Vec<usize>,
+    /// Ctrl+C arrives on this call of `take_interrupt` (counted from 1).
+    interrupt_on_call: Option<usize>,
+    interrupt_calls: usize,
+    /// The console is a terminal (TIMEOUT refuses anything else).
+    interactive: bool,
+    /// The console's (columns, rows) when it is a terminal.
+    console: Option<(u16, u16)>,
+    /// UNC shares (`\\SERVER\SHARE`, upper case) that can be reached; their files are stored
+    /// under that prefix.
+    shares: Vec<String>,
+    /// What `open_document` was asked to open, and in which folder.
+    opened: Vec<(String, String)>,
+    /// For each spawn: the folder it started in and the window it asked for.
+    started: Vec<(String, Option<String>)>,
+    /// The saved registry, as `.reg` text.
+    registry: Option<String>,
+    /// Programs fail to start with this (`Other` as an OS error).
+    spawn_error: Option<io::ErrorKind>,
     /// What the host's ping reports, and the requests it was given.
     ping_events: Vec<PingEvent>,
     ping_requests: Vec<PingRequest>,
@@ -99,6 +119,25 @@ impl Host for FakeHost {
     fn console_write(&mut self, err: bool, data: &[u8]) {
         let mut w = self.0.borrow_mut();
         if err { w.stderr.extend_from_slice(data) } else { w.stdout.extend_from_slice(data) }
+    }
+    fn console_size(&self) -> Option<(u16, u16)> {
+        self.0.borrow().console
+    }
+    fn is_interactive(&self) -> bool {
+        self.0.borrow().interactive
+    }
+    fn take_interrupt(&mut self) -> bool {
+        let mut w = self.0.borrow_mut();
+        w.interrupt_calls += 1;
+        if w.interrupt_on_call == Some(w.interrupt_calls) {
+            return true;
+        }
+        let ticks = String::from_utf8_lossy(&w.stdout).matches("tick").count();
+        if w.interrupt_at_ticks.first().is_some_and(|n| ticks >= *n) {
+            w.interrupt_at_ticks.remove(0);
+            return true;
+        }
+        false
     }
     fn console_read_line(&mut self) -> Option<String> {
         let mut w = self.0.borrow_mut();
@@ -171,7 +210,14 @@ impl Host for FakeHost {
         Ok(())
     }
     fn spawn(&mut self, request: SpawnRequest) -> io::Result<i32> {
-        self.0.borrow_mut().spawned.push((request.program, request.args));
+        let mut w = self.0.borrow_mut();
+        match w.spawn_error {
+            Some(io::ErrorKind::Other) => return Err(io::Error::from_raw_os_error(8)),
+            Some(kind) => return Err(kind.into()),
+            None => {}
+        }
+        w.started.push((request.cwd, request.window));
+        w.spawned.push((request.program, request.args));
         Ok(3)
     }
     fn sleep(&mut self, milliseconds: u64) {
@@ -196,6 +242,61 @@ impl Host for FakeHost {
     }
     fn random(&mut self) -> u32 {
         4
+    }
+    fn drives(&self) -> Vec<DriveInfo> {
+        let mut letters: Vec<char> = self
+            .0
+            .borrow()
+            .files
+            .keys()
+            .filter_map(|k| k.strip_suffix(":\\"))
+            .filter_map(|k| k.chars().next())
+            .collect();
+        letters.dedup();
+        letters
+            .into_iter()
+            .map(|letter| DriveInfo { letter, kind: DriveKind::Fixed, state: DriveState::Ready })
+            .collect()
+    }
+    fn registry_load(&self) -> Option<String> {
+        self.0.borrow().registry.clone()
+    }
+    fn registry_save(&mut self, text: &str) -> io::Result<()> {
+        self.0.borrow_mut().registry = Some(text.to_string());
+        Ok(())
+    }
+    fn open_document(&mut self, target: &str, cwd: &str) -> io::Result<()> {
+        self.0.borrow_mut().opened.push((target.to_string(), cwd.to_string()));
+        Ok(())
+    }
+    fn map_share(&mut self, drive: char, share: Option<&str>) -> io::Result<()> {
+        let mut w = self.0.borrow_mut();
+        let root = format!("{drive}:\\");
+        match share {
+            Some(share) => {
+                let share = share.to_uppercase();
+                if w.files.contains_key(&root) {
+                    return Err(io::ErrorKind::AlreadyExists.into());
+                }
+                if !w.shares.contains(&share) {
+                    return Err(io::ErrorKind::NotFound.into());
+                }
+                let copies: Vec<_> = w
+                    .files
+                    .iter()
+                    .filter_map(|(k, (spelled, data))| {
+                        let rest = k.strip_prefix(&share)?;
+                        let rest = rest.trim_start_matches('\\');
+                        let spelled_rest = spelled[spelled.len() - rest.len()..].to_string();
+                        Some((format!("{root}{rest}"), (format!("{root}{spelled_rest}"), data.clone())))
+                    })
+                    .collect();
+                w.files.insert(root.clone(), (root, None));
+                w.files.extend(copies);
+            }
+            None => w.files.retain(|k, _| !k.starts_with(&root)),
+        }
+        Ok(())
     }
     fn drive_state(&mut self, drive: char) -> DriveState {
         if self.0.borrow().not_ready.contains(&drive.to_ascii_uppercase()) {
@@ -868,4 +969,428 @@ fn taskkill_ends_processes_by_number_and_name() {
     );
     assert_eq!(host.stderr(), "ERROR: The process \"calc.exe\" not found.\n");
     assert_eq!(code, 128);
+}
+
+// ------------------------------------------------------------------ Ctrl+C (spec §8, "Interrupting a batch file")
+
+const LOOP: &str = "@echo off\r\n:again\r\necho tick\r\ngoto again\r\n";
+
+fn interrupted(ticks: &[usize], keys: &str) -> FakeHost {
+    let host = given();
+    host.file("C:\\tools\\loop.bat", LOOP);
+    let mut w = host.0.borrow_mut();
+    w.interrupt_at_ticks = ticks.to_vec();
+    w.keys = keys.chars().map(Key::Pressed).collect();
+    drop(w);
+    host
+}
+
+#[test]
+fn ctrl_c_answered_y_ends_the_batch_file() {
+    let host = interrupted(&[3], "Y");
+    interpreter(&host, Options::default()).run_batch("C:\\tools\\loop.bat", "loop", "");
+    assert_eq!(host.stdout(), "tick\ntick\ntick\nTerminate batch job (Y/N)? Y\n");
+}
+
+#[test]
+fn ctrl_c_answered_n_goes_on_and_another_key_asks_again() {
+    let host = interrupted(&[3, 5], "NxY");
+    interpreter(&host, Options::default()).run_batch("C:\\tools\\loop.bat", "loop", "");
+    assert_eq!(
+        host.stdout(),
+        "tick\ntick\ntick\nTerminate batch job (Y/N)? N\ntick\ntick\n\
+         Terminate batch job (Y/N)? \nTerminate batch job (Y/N)? Y\n"
+    );
+}
+
+#[test]
+fn ctrl_c_ends_the_calling_batch_files_too() {
+    let host = interrupted(&[2], "y");
+    host.file("C:\\tools\\outer.bat", "@echo off\r\ncall loop.bat\r\necho after\r\n");
+    interpreter(&host, Options::default()).run_batch("C:\\tools\\outer.bat", "outer", "");
+    assert_eq!(host.stdout(), "tick\ntick\nTerminate batch job (Y/N)? Y\n");
+}
+
+#[test]
+fn ctrl_c_outside_a_batch_file_ends_the_command_line_without_asking() {
+    let host = interrupted(&[3], "");
+    interpreter(&host, Options::default()).run_line("for /l %i in (1,1,10) do @echo tick");
+    assert_eq!(host.stdout(), "tick\ntick\ntick\n");
+}
+
+#[test]
+fn the_question_goes_to_the_console_not_to_redirected_output() {
+    let host = interrupted(&[], "Y");
+    host.0.borrow_mut().interrupt_on_call = Some(40);
+    host.file("C:\\work\\out.txt", "");
+    host.file("C:\\tools\\redir.bat", "@echo off\r\n:again\r\n(echo tick)>>C:\\work\\out.txt\r\ngoto again\r\n");
+    interpreter(&host, Options::default()).run_batch("C:\\tools\\redir.bat", "redir", "");
+    assert_eq!(host.stdout(), "Terminate batch job (Y/N)? Y\n");
+    let out = String::from_utf8(host.0.borrow().files["C:\\WORK\\OUT.TXT"].1.clone().unwrap()).unwrap();
+    assert!(out.starts_with("tick\n") && !out.contains("Terminate"), "{out}");
+}
+
+#[test]
+fn command_asks_the_ms_dos_question_on_a_new_line() {
+    let host = interrupted(&[1], "Y");
+    let options = Options { dialect: Dialect::Command, extensions: false, ..Options::default() };
+    interpreter(&host, options).run_batch("C:\\tools\\loop.bat", "loop", "");
+    assert_eq!(host.stdout(), "tick\n\nTerminate batch job (Y/N)?Y\n");
+}
+
+// ------------------------------------------------------------------ TIMEOUT (spec §6)
+
+/// A terminal whose key reads answer `keys` in order (`TimedOut` is a second without a key).
+fn terminal(keys: Vec<Key>) -> FakeHost {
+    let host = given();
+    let mut w = host.0.borrow_mut();
+    w.interactive = true;
+    w.keys = keys;
+    drop(w);
+    host
+}
+
+#[test]
+fn timeout_ends_on_a_key() {
+    let host = terminal(vec![Key::TimedOut, Key::Pressed('x'), Key::TimedOut]);
+    let mut i = interpreter(&host, Options::default());
+    let code = i.run_line("timeout /t 10");
+    assert_eq!(code, 0);
+    assert_eq!(host.0.borrow().keys.len(), 1, "two ticks, then the key ended it");
+    let b = "\u{8}".repeat(" seconds, press a key to continue ...".len() + 2);
+    assert_eq!(
+        host.stdout(),
+        format!("\nWaiting for 10 seconds, press a key to continue ...{b} 9 seconds, press a key to continue ...\n")
+    );
+}
+
+#[test]
+fn timeout_nobreak_ignores_keys() {
+    let host = terminal(vec![Key::Pressed('x')]);
+    let mut i = interpreter(&host, Options::default());
+    i.run_line("timeout /t 3 /nobreak >nul");
+    assert_eq!(host.0.borrow().slept, vec![1000, 1000, 1000]);
+    assert_eq!(host.0.borrow().keys.len(), 1);
+}
+
+#[test]
+fn timeout_minus_one_waits_for_a_key() {
+    let host = terminal(vec![Key::TimedOut, Key::TimedOut, Key::TimedOut, Key::TimedOut, Key::Pressed(' ')]);
+    let mut i = interpreter(&host, Options::default());
+    assert_eq!(i.run_line("timeout -1"), 0);
+    assert!(host.0.borrow().keys.is_empty());
+    assert_eq!(host.stdout(), "\nPress any key to continue ...\n");
+}
+
+#[test]
+fn timeout_refuses_redirected_input() {
+    for (line, interactive) in [("timeout 1 < nul", true), ("timeout 1", false)] {
+        let host = terminal(Vec::new());
+        host.0.borrow_mut().interactive = interactive;
+        let mut i = interpreter(&host, Options::default());
+        assert_eq!(i.run_line(line), 1, "{line}");
+        assert_eq!(host.stderr(), "ERROR: Input redirection is not supported, exiting the process immediately.\n");
+    }
+}
+
+// ------------------------------------------------------------------ MORE (spec §6)
+
+/// A console 20 columns by 5 rows and `C:\\work\\in.txt` with the lines "l1" … "l12".
+fn paged(keys: &str) -> FakeHost {
+    let host = terminal(keys.chars().map(Key::Pressed).collect());
+    let text: String = (1..=12).map(|n| format!("l{n}\r\n")).collect();
+    host.0.borrow_mut().console = Some((20, 5));
+    host.file("C:\\work\\in.txt", &text);
+    host
+}
+
+const PROMPT: &str = "-- More --";
+const ERASE: &str = "\r          \r";
+
+fn lines(range: std::ops::RangeInclusive<u32>) -> String {
+    range.map(|n| format!("l{n}\n")).collect()
+}
+
+#[test]
+fn more_space_shows_the_next_page() {
+    let host = paged("  ");
+    interpreter(&host, Options::default()).run_line("more in.txt");
+    let page = format!("{PROMPT}{ERASE}");
+    assert_eq!(host.stdout(), format!("{}{page}{}{page}{}", lines(1..=4), lines(5..=8), lines(9..=12)));
+}
+
+#[test]
+fn more_enter_shows_one_more_line() {
+    let host = paged("\r ");
+    interpreter(&host, Options::default()).run_line("more in.txt");
+    let page = format!("{PROMPT}{ERASE}");
+    assert_eq!(host.stdout(), format!("{}{page}l5\n{page}{}", lines(1..=4), lines(6..=9)) + PROMPT + &rest_after_end());
+}
+
+/// When the console has no more keys, MORE erases its prompt and lets the rest through.
+fn rest_after_end() -> String {
+    format!("{ERASE}{}", lines(10..=12))
+}
+
+#[test]
+fn more_q_ends() {
+    let host = paged("q");
+    let code = interpreter(&host, Options::default()).run_line("more in.txt");
+    assert_eq!(code, 0);
+    assert_eq!(host.stdout(), format!("{}{PROMPT}{ERASE}", lines(1..=4)));
+}
+
+#[test]
+fn more_counts_long_lines_as_several_rows() {
+    let host = paged("q");
+    let long = "x".repeat(45);
+    host.file("C:\\work\\in.txt", &format!("a\r\n{long}\r\nb\r\nc\r\n"));
+    interpreter(&host, Options::default()).run_line("more in.txt");
+    assert_eq!(host.stdout(), format!("a\n{long}\n{PROMPT}{ERASE}"));
+}
+
+#[test]
+fn more_skips_and_shows_n_lines() {
+    let host = paged("s2\rp2\r");
+    interpreter(&host, Options::default()).run_line("more in.txt");
+    let s = format!("{PROMPT}{ERASE}Lines: 2\r        \r");
+    // S 2 drops l5 and l6, the page goes on to l10; P 2 shows the last two lines.
+    assert_eq!(host.stdout(), format!("{}{s}{}{s}{}", lines(1..=4), lines(7..=10), lines(11..=12)));
+}
+
+#[test]
+fn more_does_not_page_into_a_file() {
+    let host = paged("");
+    interpreter(&host, Options::default()).run_line("more < in.txt > out.txt");
+    let out = host.read_file("C:\\work\\out.txt").unwrap();
+    assert_eq!(String::from_utf8(out).unwrap().replace("\r\n", "\n"), lines(1..=12));
+    assert!(!host.stdout().contains(PROMPT));
+}
+
+// ------------------------------------------------------------------ PUSHD with UNC paths (spec §5)
+
+/// `\\files\deploy` can be reached and holds `setup.bat`.
+fn with_share() -> FakeHost {
+    let host = given();
+    host.0.borrow_mut().shares.push("\\\\FILES\\DEPLOY".into());
+    host.file("\\\\files\\deploy\\setup.bat", "@echo off\r\n");
+    host.dir("\\\\files\\deploy\\sub");
+    host
+}
+
+#[test]
+fn pushd_puts_a_share_on_a_free_drive_letter() {
+    let host = with_share();
+    let mut i = interpreter(&host, Options::default());
+    assert_eq!(i.run_line("pushd \\\\files\\deploy"), 0);
+    assert_eq!(i.cwd(), "Y:\\");
+    i.run_line("dir /b");
+    assert_eq!(host.stdout(), "setup.bat\nsub\n");
+}
+
+#[test]
+fn popd_takes_the_share_off_again() {
+    let host = with_share();
+    let mut i = interpreter(&host, Options::default());
+    i.run_line("pushd \\\\files\\deploy");
+    i.run_line("popd");
+    assert_eq!(i.cwd(), "C:\\work");
+    assert!(host.metadata("Y:\\").is_none());
+}
+
+#[test]
+fn nested_pushds_count_down() {
+    let host = with_share();
+    let mut i = interpreter(&host, Options::default());
+    i.run_line("pushd \\\\files\\deploy");
+    i.run_line("pushd \\\\files\\deploy\\sub");
+    assert_eq!(i.cwd(), "X:\\sub");
+    i.run_line("popd");
+    assert!(host.metadata("X:\\").is_none());
+    assert_eq!(i.cwd(), "Y:\\");
+    i.run_line("popd");
+    assert!(host.metadata("Y:\\").is_none());
+}
+
+#[test]
+fn cd_refuses_unc_paths() {
+    let host = with_share();
+    let mut i = interpreter(&host, Options::default());
+    assert_eq!(i.run_line("cd \\\\files\\deploy"), 1);
+    assert_eq!(host.stderr(), "'\\\\files\\deploy'\nCMD does not support UNC paths as current directories.\n");
+    assert_eq!(i.cwd(), "C:\\work");
+}
+
+#[test]
+fn pushd_of_an_unreachable_share_fails() {
+    let host = with_share();
+    let mut i = interpreter(&host, Options::default());
+    assert_eq!(i.run_line("pushd \\\\nohost\\nothing"), 1);
+    assert_eq!(host.stderr(), "The network name cannot be found.\n");
+    assert_eq!(i.cwd(), "C:\\work");
+    assert!(host.metadata("Y:\\").is_none());
+}
+
+// ------------------------------------------------------------------ usage help (spec §6)
+
+#[test]
+fn slash_question_mark_shows_usage_instead_of_running() {
+    for line in ["dir /?", "xcopy /?", "robocopy /?", "start /?", "findstr /?", "if /?", "for /?", "rem /?", "echo /?"]
+    {
+        let host = given();
+        let mut i = interpreter(&host, Options::default());
+        i.run_line(line);
+        let word = line.split(' ').next().unwrap().to_uppercase();
+        let out = host.stdout();
+        assert!(out.lines().any(|l| l.starts_with(&word)), "{line}: {out}");
+        assert!(!out.contains("Volume"), "{line} ran: {out}");
+        assert_eq!(host.stderr(), "", "{line}");
+    }
+}
+
+#[test]
+fn slash_question_mark_after_another_argument_is_plain_text_for_echo() {
+    let host = given();
+    interpreter(&host, Options::default()).run_line("echo x /?");
+    assert_eq!(host.stdout(), "x /?\n");
+}
+
+#[test]
+fn help_names_a_command() {
+    let (a, b) = (given(), given());
+    interpreter(&a, Options::default()).run_line("help dir");
+    interpreter(&b, Options::default()).run_line("dir /?");
+    assert_eq!(a.stdout(), b.stdout());
+    let host = given();
+    assert_eq!(interpreter(&host, Options::default()).run_line("help nosuch"), 0);
+    assert_eq!(host.stdout(), "This command is not supported by the help utility.  Try \"nosuch /?\".\n");
+}
+
+#[test]
+fn command_has_its_own_usage_layout() {
+    let (a, b) = (given(), given());
+    interpreter(&a, Options::default()).run_line("find /?");
+    let dos = Options { dialect: Dialect::Command, extensions: false, ..Options::default() };
+    interpreter(&b, dos).run_line("FIND /?");
+    assert_ne!(a.stdout(), b.stdout());
+    assert!(b.stdout().starts_with("Finds lines"));
+}
+
+// ------------------------------------------------------------------ START (spec §6)
+
+fn started(line: &str) -> FakeHost {
+    let host = given();
+    host.dir("C:\\work\\sub");
+    host.file("C:\\work\\report.pdf", "%PDF");
+    host.file("C:\\tools\\build.exe", "");
+    let env = Environment::from_pairs([("PATH", "C:\\tools"), ("COMSPEC", "C:\\cmd\\cmd.exe")]);
+    let mut i = Interpreter::new(host.clone(), env, "C:\\work", Options { echo: false, ..Options::default() });
+    i.run_line(line);
+    host
+}
+
+#[test]
+fn start_opens_documents_urls_and_folders() {
+    for (line, target) in [
+        ("start report.pdf", "C:\\work\\report.pdf"),
+        ("start https://example.com", "https://example.com"),
+        ("start .", "C:\\work"),
+        ("start \"\" sub", "C:\\work\\sub"),
+    ] {
+        let host = started(line);
+        let w = host.0.borrow();
+        assert_eq!(w.opened, vec![(target.to_string(), "C:\\work".to_string())], "{line}");
+        assert!(w.spawned.is_empty(), "{line}");
+    }
+}
+
+#[test]
+fn start_d_sets_the_working_folder() {
+    let host = started("start /wait /d sub build");
+    assert_eq!(host.0.borrow().started, vec![("C:\\work\\sub".to_string(), Some("build".to_string()))]);
+    let host = started("start /dsub /b build");
+    assert_eq!(host.0.borrow().started, vec![("C:\\work\\sub".to_string(), None)]);
+}
+
+#[test]
+fn start_finds_this_interpreter_as_cmd() {
+    let host = started("start /b /wait cmd /c echo hi");
+    let w = host.0.borrow();
+    assert_eq!(w.spawned[0].0, "C:\\cmd\\cmd.exe");
+    assert_eq!(w.spawned[0].1, vec!["/c", "echo", "hi"]);
+}
+
+#[test]
+fn start_asks_for_a_window_unless_b() {
+    let host = started("start \"Build\" build x");
+    assert_eq!(host.0.borrow().started[0].1.as_deref(), Some("Build"));
+    let host = started("start /b build x");
+    assert_eq!(host.0.borrow().started[0].1, None);
+}
+
+#[test]
+fn start_d_of_a_missing_folder_fails_as_cmd_does() {
+    let host = given();
+    let mut i = interpreter(&host, Options::default());
+    assert_eq!(i.run_line("start /b /wait /d nosuchdir cmd /c cd"), 9084);
+    assert_eq!(host.stderr(), "The current directory is invalid.\n");
+}
+
+#[test]
+fn start_of_something_missing_says_so() {
+    let host = started("start nosuch.exe");
+    assert_eq!(host.stderr(), "The system cannot find the file nosuch.exe.\n");
+}
+
+// ------------------------------------------------------------------ ASSOC and FTYPE (spec §6)
+
+#[test]
+fn an_association_persists_across_sessions_in_the_registry() {
+    let host = given();
+    let mut first = interpreter(&host, Options::default());
+    first.run_line("assoc .zzz=zfile");
+    first.run_line("ftype zfile=cmd /c echo opened %1");
+    let reg = host.0.borrow().registry.clone().unwrap();
+    assert!(reg.contains("[HKEY_LOCAL_MACHINE\\SOFTWARE\\Classes\\.zzz]"), "{reg}");
+    assert!(reg.contains("[HKEY_LOCAL_MACHINE\\SOFTWARE\\Classes\\zfile\\shell\\open\\command]"), "{reg}");
+    host.0.borrow_mut().stdout.clear();
+    let mut second = interpreter(&host, Options::default());
+    second.run_line("assoc .zzz");
+    second.run_line("ftype zfile");
+    assert_eq!(host.stdout(), ".zzz=zfile\nzfile=cmd /c echo opened %1\n");
+    second.run_line("assoc .zzz=");
+    assert_eq!(interpreter(&host, Options::default()).run_line("assoc .zzz"), 1);
+}
+
+#[test]
+fn a_file_runs_by_its_association() {
+    let host = given();
+    host.file("C:\\work\\t.zzz", "x");
+    host.file("C:\\tools\\viewer.exe", "");
+    let mut i = interpreter(&host, Options::default());
+    i.run_line("assoc .zzz=zfile");
+    i.run_line("ftype zfile=viewer \"%1\" [%*] %2");
+    i.run_line("t.zzz a b");
+    let w = host.0.borrow();
+    assert_eq!(w.spawned.last().unwrap().0, "C:\\tools\\viewer.exe");
+    assert_eq!(w.spawned.last().unwrap().1, vec!["C:\\work\\t.zzz", "[", "a", "b]", "a"]);
+}
+
+#[test]
+fn spawn_failures_speak_cmd_exe() {
+    for (kind, message, code) in [
+        (io::ErrorKind::PermissionDenied, "Access is denied.\n".to_string(), 5),
+        (
+            io::ErrorKind::Other,
+            "This version of C:\\tools\\bad.exe is not compatible with the version of Windows you're running. Check your computer's system information and then contact the software publisher.\n".to_string(),
+            216,
+        ),
+    ] {
+        let host = given();
+        host.file("C:\\tools\\bad.exe", "");
+        host.0.borrow_mut().spawn_error = Some(kind);
+        let mut i = interpreter(&host, Options::default());
+        assert_eq!(i.run_line("bad.exe"), code);
+        assert_eq!(host.stderr(), message);
+    }
 }
