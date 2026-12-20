@@ -468,13 +468,11 @@ static USAGES: &[Usage] = &[
     },
     Usage {
         names: &["CERTUTIL"],
-        summary: "Hashes files and converts them to and from Base64 or hex.",
+        summary: "Hashes files and converts them to and from Base64.",
         syntax: &[
             "CERTUTIL [-f] -hashfile file [MD5 | SHA1 | SHA256 | SHA384 | SHA512]",
             "CERTUTIL [-f] -encode in out",
             "CERTUTIL [-f] -decode in out",
-            "CERTUTIL [-f] -encodehex in out",
-            "CERTUTIL [-f] -decodehex in out",
         ],
         entries: &[("-f", "Overwrites the output file.")],
     },
