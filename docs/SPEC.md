@@ -249,6 +249,12 @@ Keywords are matched case-insensitively and only as whole words. The tree types 
   `n`, the code is the current ERRORLEVEL.
 - `CALL :label args` pushes a frame on the same script (`%0` is `:label`); `CALL file.bat args`
   pushes one on another script. A batch file named without `CALL` **replaces** the running one.
+- A frame's lines run against the streams of the line that started it: `call x.bat >log 2>&1`,
+  `call :sub >log` and `call x.bat <input` send all that the frame prints (ECHO ON's echoed
+  commands included) to the redirection, or read from it, and a redirection on a line inside the
+  frame still applies on top (recorded from cmd.exe, corpus case `call-redirect`). COMMAND.COM
+  keeps the caller's streams instead: the redirection on a `CALL` or on a line naming a batch file
+  only creates the file (recorded from MS-DOS 6.22, corpus-command case `call`).
 - `CALL command` percent-expands its text a second time (`call echo %%x%%`), starts from
   ERRORLEVEL 0, and runs the command. `(call )` sets ERRORLEVEL 0, `(call)` sets 1.
 - The FOR variables active at a `CALL` stay defined in the called frame, but only inside a FOR

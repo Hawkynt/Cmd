@@ -531,7 +531,7 @@ impl<H: Host> Interpreter<H> {
             let Some(line) = script.find_label(label, pos) else {
                 return self.fail(io, &format!("The system cannot find the batch label specified - {}", &label[1..]));
             };
-            return self.call_batch(script, line + 1, label, args);
+            return self.call_batch(script, line + 1, label, args, io);
         }
         // CALL expands percent signs a second time, then runs the command.
         let text = expand::percent(r, self.in_batch(), self);

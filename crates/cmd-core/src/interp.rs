@@ -137,6 +137,12 @@ pub struct Io {
     pub background: Option<Rc<RefCell<Vec<ChildId>>>>,
 }
 
+impl std::fmt::Debug for Io {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Io")
+    }
+}
+
 impl Io {
     pub fn console() -> Self {
         Self { stdin: Source::Console, stdout: Sink::Console, stderr: Sink::ConsoleErr, background: None }
@@ -154,11 +160,13 @@ pub enum Flow {
     Exit(i32),
     /// A syntax error or a missing label: all batch processing stops.
     Abort,
-    /// A batch file run without CALL replaces the running one.
+    /// A batch file run without CALL replaces the running one, writing where the line that ran it
+    /// was redirected.
     Chain {
         script: Rc<Script>,
         arg0: String,
         args: String,
+        io: Io,
     },
 }
 
@@ -173,6 +181,9 @@ struct Frame {
     for_base: usize,
     /// `%0` still names the script itself (no SHIFT has moved it).
     arg0_is_script: bool,
+    /// The streams the frame's lines run against: those the CALL (or the line running the batch
+    /// file) was given, so `call x.bat >log` redirects all that x.bat prints (spec §5.1).
+    io: Io,
 }
 
 #[derive(Clone)]
@@ -300,7 +311,7 @@ impl<H: Host> Interpreter<H> {
                 return 1;
             }
         };
-        match self.call_batch(script, 0, arg0, args) {
+        match self.call_batch(script, 0, arg0, args, &Io::console()) {
             Flow::Exit(code) => {
                 self.exit = Some(code);
                 code
@@ -333,8 +344,8 @@ impl<H: Host> Interpreter<H> {
     fn finish_top_flow(&mut self, flow: Flow) {
         match flow {
             Flow::Exit(code) => self.exit = Some(code),
-            Flow::Chain { script, arg0, args } => {
-                if let Flow::Exit(code) = self.call_batch(script, 0, &arg0, &args) {
+            Flow::Chain { script, arg0, args, io } => {
+                if let Flow::Exit(code) = self.call_batch(script, 0, &arg0, &args, &io) {
                     self.exit = Some(code);
                 }
             }
@@ -419,8 +430,9 @@ impl<H: Host> Interpreter<H> {
         !self.frames.is_empty()
     }
 
-    /// Runs `script` from line `start` as a new frame (CALL, or the top-level batch).
-    pub(crate) fn call_batch(&mut self, script: Rc<Script>, start: usize, arg0: &str, args: &str) -> Flow {
+    /// Runs `script` from line `start` as a new frame (CALL, or the top-level batch), its lines
+    /// against `io`.
+    pub(crate) fn call_batch(&mut self, script: Rc<Script>, start: usize, arg0: &str, args: &str, io: &Io) -> Flow {
         if self.frames.len() >= MAX_FRAMES {
             let msg = format!(
                 "******  B A T C H   R E C U R S I O N  exceeds STACK limits ******\nRecursion Count={}, Stack Usage=90 percent\n******       B A T C H   PROCESSING IS   A B O R T E D      ******",
@@ -429,6 +441,7 @@ impl<H: Host> Interpreter<H> {
             self.errln_console(&msg);
             return Flow::Abort;
         }
+        let io = self.frame_io(io);
         let mut argv = vec![arg0.to_string()];
         argv.extend(split_batch_args(args));
         let is_label = arg0.starts_with(':');
@@ -440,6 +453,7 @@ impl<H: Host> Interpreter<H> {
             locals_base: self.locals.len(),
             for_base: self.for_vars.len(),
             arg0_is_script: !is_label,
+            io: io.clone(),
         });
         let for_base = self.for_vars.len();
         let flow = self.run_frame();
@@ -456,6 +470,17 @@ impl<H: Host> Interpreter<H> {
         match flow {
             Flow::Exit(_) | Flow::Abort => flow,
             _ => Flow::Next,
+        }
+    }
+
+    /// The streams a new frame runs against: in cmd those of the line that started it; COMMAND.COM
+    /// keeps its caller's, a redirection on that line only creating the file (recorded from MS-DOS
+    /// 6.22).
+    fn frame_io(&self, io: &Io) -> Io {
+        match self.frames.last() {
+            Some(caller) if self.dialect == Dialect::Command => caller.io.clone(),
+            None if self.dialect == Dialect::Command => Io::console(),
+            _ => io.clone(),
         }
     }
 
@@ -478,12 +503,13 @@ impl<H: Host> Interpreter<H> {
                     return Flow::Abort;
                 }
             };
+            let io = self.frames.last().expect("frame").io.clone();
             if self.echo && !line.quiet {
                 // COMMAND.COM shows the line as read; cmd.exe re-renders the parsed command.
                 let shown = if self.dialect == Dialect::Command { _text } else { crate::render::render(&line.node) };
-                self.echo_command(&shown);
+                self.echo_command(&shown, &io);
             }
-            match self.exec(&line.node, &Io::console()) {
+            match self.exec(&line.node, &io) {
                 Flow::Next => {}
                 Flow::Goto(label) => {
                     let frame = self.frames.last_mut().expect("frame");
@@ -509,7 +535,7 @@ impl<H: Host> Interpreter<H> {
                 }
                 Flow::Return => return Flow::Next,
                 f @ (Flow::Exit(_) | Flow::Abort) => return f,
-                Flow::Chain { script, arg0, args } => {
+                Flow::Chain { script, arg0, args, io } => {
                     while self.locals.len() > self.frames.last().expect("frame").locals_base {
                         self.endlocal();
                     }
@@ -521,6 +547,9 @@ impl<H: Host> Interpreter<H> {
                     frame.args = argv;
                     frame.all_args = args.trim_start_matches(is_delim).to_string();
                     frame.arg0_is_script = true;
+                    if self.dialect == Dialect::Cmd {
+                        self.frames.last_mut().expect("frame").io = io;
+                    }
                 }
             }
         }
@@ -579,7 +608,8 @@ impl<H: Host> Interpreter<H> {
     fn echo_for_body(&mut self, body: &Node) {
         if self.echo && !matches!(body, Node::Simple(s) if s.quiet) && self.in_batch() {
             let text = expand::for_vars(&crate::render::render(body), self.active_for_vars(), self);
-            self.echo_command(&text);
+            let io = self.frames.last().expect("in a batch file").io.clone();
+            self.echo_command(&text, &io);
         }
     }
 
@@ -613,11 +643,16 @@ impl<H: Host> Interpreter<H> {
         }
     }
 
-    fn echo_command(&mut self, text: &str) {
+    /// Shows a command about to run (ECHO ON), where the frame's output goes.
+    fn echo_command(&mut self, text: &str, io: &Io) {
         let nl = self.host.newline();
         let shown = text.trim_start().replace('\n', nl);
         let line = format!("{nl}{}{shown}{nl}", self.render_prompt());
-        self.host.console_write(false, line.as_bytes());
+        if matches!(io.stdout, Sink::Console) {
+            self.host.console_write(false, line.as_bytes());
+        } else {
+            self.out(io, &line);
+        }
     }
 
     /// Expands the PROMPT codes (`$P$G` and friends).
@@ -1374,9 +1409,9 @@ impl<H: Host> Interpreter<H> {
                 return Flow::Next;
             };
             if via_call || !self.in_batch() {
-                return self.call_batch(script, 0, name, rest);
+                return self.call_batch(script, 0, name, rest, io);
             }
-            return Flow::Chain { script, arg0: name.to_string(), args: rest.to_string() };
+            return Flow::Chain { script, arg0: name.to_string(), args: rest.to_string(), io: io.clone() };
         }
         // A document runs through the open command of its association (spec §6, ASSOC/FTYPE).
         if !self.runnable_ext(&ext)

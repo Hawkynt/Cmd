@@ -1,0 +1,15 @@
+[file]
+[console]
+inner
+x
+[stderr]
+inner
+err
+[label]
+sub
+[echo on]
+
+>echo on-inner 
+on-inner
+[stdin]
+got fed
