@@ -331,6 +331,12 @@ impl Host for OsHost {
         Ok(Box::new(OsFile(f)))
     }
 
+    fn open_terminal(&mut self) -> Option<Box<dyn HostFile>> {
+        let name = if cfg!(windows) { "CONOUT$" } else { "/dev/tty" };
+        let f = OpenOptions::new().write(true).open(name).ok()?;
+        Some(Box::new(OsFile(f)))
+    }
+
     fn remove_file(&mut self, path: &str) -> io::Result<()> {
         fs::remove_file(self.host_path(path)?)
     }

@@ -425,6 +425,11 @@ pub trait Host {
     fn read_dir(&self, path: &str) -> io::Result<Vec<DirEntry>>;
     fn read_file(&self, path: &str) -> io::Result<Vec<u8>>;
     fn create_file(&mut self, path: &str, append: bool) -> io::Result<Box<dyn HostFile>>;
+    /// The terminal, opened for writing, for `>con` (spec §5.2): it stays the screen while stdout is
+    /// redirected. `None` when there is none; `CON` is stdout then.
+    fn open_terminal(&mut self) -> Option<Box<dyn HostFile>> {
+        None
+    }
     fn remove_file(&mut self, path: &str) -> io::Result<()>;
     fn create_dir(&mut self, path: &str) -> io::Result<()>;
     fn remove_dir(&mut self, path: &str) -> io::Result<()>;
