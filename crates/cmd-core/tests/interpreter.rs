@@ -30,6 +30,17 @@ struct World {
     formats: Vec<(String, Option<String>, u32)>,
     erased: u64,
     killed: Vec<(u32, bool)>,
+    /// What the host's ping reports, and the requests it was given.
+    ping_events: Vec<PingEvent>,
+    ping_requests: Vec<PingRequest>,
+    /// The DNS server's records: (name, type, data); a name it has none of is NXDOMAIN.
+    zone: Vec<(String, u16, Vec<u8>)>,
+    /// The (server, name, type) of each DNS question asked.
+    questions: Vec<(std::net::SocketAddr, String, u16)>,
+    network: Option<NetworkInfo>,
+    actions: Vec<NetworkAction>,
+    action_result: Option<io::ErrorKind>,
+    dns_cache: Option<Vec<CachedRecord>>,
 }
 
 #[derive(Clone, Default)]
@@ -198,6 +209,50 @@ impl Host for FakeHost {
     fn memory(&self) -> Option<MemoryInfo> {
         Some(MemoryInfo { total_kib: 16384, available_kib: 14272 })
     }
+    fn network(&self) -> Option<NetworkInfo> {
+        self.0.borrow().network.clone()
+    }
+    fn udp_exchange(&mut self, server: std::net::SocketAddr, request: &[u8], _timeout_ms: u64) -> io::Result<Vec<u8>> {
+        let (name, kind, end) = question(request);
+        let mut w = self.0.borrow_mut();
+        w.questions.push((server, name.clone(), kind));
+        let known = w.zone.iter().any(|(n, _, _)| n.eq_ignore_ascii_case(&name));
+        let records: Vec<&(String, u16, Vec<u8>)> =
+            w.zone.iter().filter(|(n, k, _)| n.eq_ignore_ascii_case(&name) && *k == kind).collect();
+        // Header: the request's id, a recursive non-authoritative response, NXDOMAIN when unknown.
+        let mut m = request[..2].to_vec();
+        m.extend([0x81, if known { 0x80 } else { 0x83 }, 0, 1]);
+        m.extend((records.len() as u16).to_be_bytes());
+        m.extend([0, 0, 0, 0]);
+        m.extend(&request[12..end]);
+        for (_, kind, data) in records {
+            m.extend([0xC0, 12]);
+            m.extend(kind.to_be_bytes());
+            m.extend([0, 1, 0, 0, 0x0E, 0x10]);
+            m.extend((data.len() as u16).to_be_bytes());
+            m.extend(data);
+        }
+        Ok(m)
+    }
+    fn network_action(&mut self, action: &NetworkAction) -> io::Result<()> {
+        let mut w = self.0.borrow_mut();
+        w.actions.push(action.clone());
+        match w.action_result {
+            Some(kind) => Err(kind.into()),
+            None => Ok(()),
+        }
+    }
+    fn dns_cache(&self) -> Option<Vec<CachedRecord>> {
+        self.0.borrow().dns_cache.clone()
+    }
+    fn ping_start(&mut self, request: &PingRequest) -> io::Result<PingId> {
+        self.0.borrow_mut().ping_requests.push(request.clone());
+        Ok(1)
+    }
+    fn ping_next(&mut self, _ping: PingId) -> Option<PingEvent> {
+        let mut w = self.0.borrow_mut();
+        if w.ping_events.is_empty() { None } else { Some(w.ping_events.remove(0)) }
+    }
     fn kill(&mut self, pid: u32, force: bool) -> io::Result<()> {
         self.0.borrow_mut().killed.push((pid, force));
         Ok(())
@@ -242,6 +297,28 @@ impl Host for FakeHost {
     fn os_version(&self) -> OsVersion {
         OsVersion { name: "Ubuntu 24.04.1 LTS".into(), version: "6.8.0-49-generic".into() }
     }
+}
+
+/// The name and type a DNS query asks, and where its question ends.
+fn question(m: &[u8]) -> (String, u16, usize) {
+    let (mut labels, mut i) = (Vec::new(), 12);
+    while m[i] != 0 {
+        let len = m[i] as usize;
+        labels.push(String::from_utf8_lossy(&m[i + 1..i + 1 + len]).into_owned());
+        i += 1 + len;
+    }
+    (labels.join("."), u16::from_be_bytes([m[i + 1], m[i + 2]]), i + 5)
+}
+
+/// A domain name in DNS wire form, uncompressed.
+fn wire(name: &str) -> Vec<u8> {
+    let mut out = Vec::new();
+    for label in name.split('.').filter(|l| !l.is_empty()) {
+        out.push(label.len() as u8);
+        out.extend(label.as_bytes());
+    }
+    out.push(0);
+    out
 }
 
 fn given() -> FakeHost {
@@ -416,6 +493,187 @@ fn ping_to_the_loopback_address_waits_a_second_between_echoes() {
     let mut cmd = interpreter(&host, Options::default());
     cmd.run_line("ping -n 6 127.0.0.1 >nul");
     assert_eq!(host.0.borrow().slept, vec![1000; 5]);
+    assert_eq!(cmd.errorlevel, 0);
+}
+
+// Given a remote target, PING hands the translated request to the host's ping and prints what it
+// reports in ping.exe's format; a TTL-expired reply counts as received, as with ping.exe.
+#[test]
+fn ping_to_a_remote_host_prints_the_host_pings_events_as_ping_exe_does() {
+    let host = given();
+    let from = |s: &str| s.parse().unwrap();
+    host.0.borrow_mut().ping_events = vec![
+        PingEvent::Start { address: from("93.184.215.14") },
+        PingEvent::Reply { from: from("93.184.215.14"), bytes: 32, time_ms: 18.6, ttl: Some(55) },
+        PingEvent::Timeout,
+        PingEvent::Reply { from: from("93.184.215.14"), bytes: 32, time_ms: 0.4, ttl: Some(55) },
+        PingEvent::TtlExpired { from: from("10.0.0.1") },
+    ];
+    let mut cmd = interpreter(&host, Options::default());
+    cmd.run_line("ping -n 4 -w 500 -i 9 example.com");
+    assert_eq!(
+        host.stdout(),
+        "\nPinging example.com [93.184.215.14] with 32 bytes of data:\n\
+         Reply from 93.184.215.14: bytes=32 time=18ms TTL=55\n\
+         Request timed out.\n\
+         Reply from 93.184.215.14: bytes=32 time<1ms TTL=55\n\
+         Reply from 10.0.0.1: TTL expired in transit.\n\
+         \nPing statistics for 93.184.215.14:\n\
+         \x20   Packets: Sent = 4, Received = 3, Lost = 1 (25% loss),\n\
+         Approximate round trip times in milli-seconds:\n\
+         \x20   Minimum = 0ms, Maximum = 18ms, Average = 9ms\n"
+    );
+    assert_eq!(cmd.errorlevel, 0);
+    let request = host.0.borrow().ping_requests[0].clone();
+    assert_eq!((request.count, request.timeout_ms, request.ttl), (Some(4), 500, Some(9)));
+
+    host.0.borrow_mut().ping_events = vec![PingEvent::UnknownHost];
+    cmd.run_line("ping nosuch.invalid");
+    assert!(
+        host.stdout()
+            .ends_with("Ping request could not find host nosuch.invalid. Please check the name and try again.\n")
+    );
+    assert_eq!(cmd.errorlevel, 1);
+}
+
+// Given -type=, NSLOOKUP asks for that type and lists the records as nslookup.exe does: a tab
+// after the owner name, the root as (root), "Non-authoritative answer:" on stderr, ERRORLEVEL 0
+// even for a name that does not exist; an unknown type falls back to the address lookup.
+#[test]
+fn nslookup_asks_for_the_type_given_and_lists_its_records() {
+    let host = given();
+    let mx = |preference: u16, exchange: &str| [preference.to_be_bytes().to_vec(), wire(exchange)].concat();
+    let txt = |text: &str| [vec![text.len() as u8], text.as_bytes().to_vec()].concat();
+    host.0.borrow_mut().zone = vec![
+        ("8.8.8.8.in-addr.arpa".into(), 12, wire("dns.google")),
+        ("example.com".into(), 15, mx(0, "")),
+        ("mail.test".into(), 15, mx(10, "mx1.mail.test")),
+        ("mail.test".into(), 15, mx(20, "mx2.mail.test")),
+        ("example.com".into(), 16, txt("v=spf1 -all")),
+        ("example.com".into(), 1, vec![93, 184, 215, 14]),
+        ("example.com".into(), 1, vec![93, 184, 215, 15]),
+    ];
+    let mut cmd = interpreter(&host, Options::default());
+    cmd.run_line("nslookup -type=mx mail.test 8.8.8.8");
+    cmd.run_line("nslookup -q=MX example.com 8.8.8.8");
+    cmd.run_line("nslookup -querytype=txt example.com 8.8.8.8");
+    assert_eq!(
+        host.stdout(),
+        "Server:  dns.google\nAddress:  8.8.8.8\n\n\
+         mail.test\tMX preference = 10, mail exchanger = mx1.mail.test\n\
+         mail.test\tMX preference = 20, mail exchanger = mx2.mail.test\n\
+         Server:  dns.google\nAddress:  8.8.8.8\n\n\
+         example.com\tMX preference = 0, mail exchanger = (root)\n\
+         Server:  dns.google\nAddress:  8.8.8.8\n\n\
+         example.com\ttext =\n\n\t\"v=spf1 -all\"\n"
+    );
+    assert_eq!(host.stderr(), "Non-authoritative answer:\n".repeat(3));
+    assert_eq!(cmd.errorlevel, 0);
+
+    host.0.borrow_mut().stdout.clear();
+    host.0.borrow_mut().stderr.clear();
+    cmd.run_line("nslookup -type=bogus example.com 8.8.8.8");
+    cmd.run_line("nslookup -type=mx nosuch.invalid 8.8.8.8");
+    assert_eq!(
+        host.stdout(),
+        "Server:  dns.google\nAddress:  8.8.8.8\n\n\
+         Name:    example.com\nAddresses:  93.184.215.14\n\t  93.184.215.15\n\n\
+         Server:  dns.google\nAddress:  8.8.8.8\n\n"
+    );
+    assert_eq!(
+        host.stderr(),
+        "Non-authoritative answer:\nunknown query type: bogus\n\
+         *** dns.google can't find nosuch.invalid: Non-existent domain\n"
+    );
+    assert_eq!(cmd.errorlevel, 0);
+}
+
+// Given `-` and a server, NSLOOKUP reads commands from stdin: `set type=`, a name, `exit`.
+#[test]
+fn nslookup_without_a_name_reads_commands_interactively() {
+    let host = given();
+    host.0.borrow_mut().zone = vec![("example.com".into(), 15, [vec![0, 5], wire("mx.example.com")].concat())];
+    host.file("C:\\work\\cmds.txt", "set type=mx\r\nexample.com\r\nexit\r\n");
+    let mut cmd = interpreter(&host, Options::default());
+    cmd.run_line("nslookup - 8.8.4.4 <cmds.txt");
+    assert_eq!(
+        host.stdout(),
+        "Default Server:  UnKnown\nAddress:  8.8.4.4\n\n> > Server:  UnKnown\nAddress:  8.8.4.4\n\n\
+         example.com\tMX preference = 5, mail exchanger = mx.example.com\n> "
+    );
+}
+
+// Given `-port=` and `-timeout=`, the questions go to that port.
+#[test]
+fn nslookup_asks_on_the_port_given() {
+    let host = given();
+    host.0.borrow_mut().zone = vec![("example.com".into(), 1, vec![10, 0, 0, 1])];
+    let mut cmd = interpreter(&host, Options::default());
+    cmd.run_line("nslookup -port=5353 -timeout=1 -retry=0 example.com 127.0.0.1");
+    let w = host.0.borrow();
+    assert!(w.questions.iter().all(|(server, _, _)| server.port() == 5353));
+    assert!(host.stdout().ends_with("Name:    example.com\nAddress:  10.0.0.1\n\n"));
+}
+
+// Given /FLUSHDNS, /RELEASE and /RENEW, IPCONFIG asks the host and reports as ipconfig.exe does:
+// success, a lack of privilege, no adapter that matches.
+#[test]
+fn ipconfig_flushes_releases_and_renews_through_the_host() {
+    let host = given();
+    let mut cmd = interpreter(&host, Options::default());
+    cmd.run_line("ipconfig /flushdns");
+    assert_eq!(host.stdout(), "\nWindows IP Configuration\n\nSuccessfully flushed the DNS Resolver Cache.\n");
+    assert_eq!(cmd.errorlevel, 0);
+
+    host.0.borrow_mut().action_result = Some(io::ErrorKind::PermissionDenied);
+    cmd.run_line("ipconfig /release eth0");
+    assert_eq!(host.stderr(), "The requested operation requires elevation.\n");
+    assert_eq!(cmd.errorlevel, 1);
+
+    host.0.borrow_mut().stderr.clear();
+    host.0.borrow_mut().action_result = Some(io::ErrorKind::NotFound);
+    cmd.run_line("ipconfig /renew tun*");
+    assert_eq!(host.stderr(), "The operation failed as no adapter is in the state permissible for this operation.\n");
+    assert_eq!(
+        host.0.borrow().actions,
+        vec![
+            NetworkAction::FlushDns,
+            NetworkAction::Release(Some("eth0".into())),
+            NetworkAction::Renew(Some("tun*".into()))
+        ]
+    );
+}
+
+// Given /DISPLAYDNS, IPCONFIG lists the resolver cache, or says it cannot.
+#[test]
+fn ipconfig_displays_the_resolver_cache() {
+    let host = given();
+    let mut cmd = interpreter(&host, Options::default());
+    cmd.run_line("ipconfig /displaydns");
+    assert_eq!(host.stdout(), "\nWindows IP Configuration\n\n");
+    assert_eq!(host.stderr(), "Could not display the DNS Resolver Cache.\n");
+    assert_eq!(cmd.errorlevel, 1);
+
+    host.0.borrow_mut().stdout.clear();
+    host.0.borrow_mut().dns_cache = Some(vec![CachedRecord {
+        name: "example.com".into(),
+        kind: "A".into(),
+        data: "93.184.215.14".into(),
+        ttl: Some(300),
+    }]);
+    cmd.run_line("ipconfig /displaydns");
+    assert_eq!(
+        host.stdout(),
+        "\nWindows IP Configuration\n\n\
+         \x20   example.com\n\
+         \x20   ----------------------------------------\n\
+         \x20   Record Name . . . . . : example.com\n\
+         \x20   Record Type . . . . . : 1\n\
+         \x20   Time To Live  . . . . : 300\n\
+         \x20   Data Length . . . . . : 4\n\
+         \x20   Section . . . . . . . : Answer\n\
+         \x20   A (Host) Record . . . : 93.184.215.14\n\n\n"
+    );
     assert_eq!(cmd.errorlevel, 0);
 }
 

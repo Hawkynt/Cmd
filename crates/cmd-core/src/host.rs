@@ -49,6 +49,8 @@ pub struct MemoryInfo {
 pub struct Interface {
     /// `eth0`, `wlan0`, `enp3s0`.
     pub name: String,
+    /// The interface index (`ROUTE PRINT`'s interface list and IPv6 `If` column); 0 when unknown.
+    pub index: u32,
     /// What the hardware calls itself; the name when unknown.
     pub description: String,
     pub mac: Option<[u8; 6]>,
@@ -71,6 +73,95 @@ pub struct NetworkInfo {
     pub dns_servers: Vec<std::net::IpAddr>,
     pub interfaces: Vec<Interface>,
 }
+
+/// What `IPCONFIG` asks the host to do to its network.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NetworkAction {
+    /// `/FLUSHDNS`: empty the resolver cache.
+    FlushDns,
+    /// `/RELEASE [adapter]`: give up the leases of the adapters matching the name (all without).
+    Release(Option<String>),
+    /// `/RENEW [adapter]`: ask for the leases again.
+    Renew(Option<String>),
+}
+
+/// One entry of the resolver cache (`IPCONFIG /DISPLAYDNS`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CachedRecord {
+    pub name: String,
+    /// The record type, `A`, `AAAA`, `CNAME`, ….
+    pub kind: String,
+    /// The record's data as the resolver prints it.
+    pub data: String,
+    /// Seconds the record stays cached; `None` when the resolver does not say.
+    pub ttl: Option<u32>,
+}
+
+/// A route of the host (`NETSTAT -r`, `ROUTE PRINT`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Route {
+    pub destination: std::net::IpAddr,
+    /// Prefix length of the destination (`/24` → 24).
+    pub prefix: u8,
+    /// `None`: the destination is on the link.
+    pub gateway: Option<std::net::IpAddr>,
+    /// The adapter the route leaves through.
+    pub interface: String,
+    pub metric: u32,
+}
+
+/// The traffic counters of one adapter (`NETSTAT -e`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct InterfaceCounters {
+    pub name: String,
+    pub rx_bytes: u64,
+    pub rx_packets: u64,
+    pub rx_multicast: u64,
+    pub rx_drop: u64,
+    pub rx_errors: u64,
+    pub tx_bytes: u64,
+    pub tx_packets: u64,
+    pub tx_drop: u64,
+    pub tx_errors: u64,
+}
+
+/// What `PING` asks the host's own ping for: a target that is not answered in-process.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PingRequest {
+    pub target: String,
+    /// Echo requests to send; `None` until interrupted (`-t`).
+    pub count: Option<u64>,
+    /// Payload bytes (`-l`).
+    pub size: u32,
+    /// How long to wait for each reply (`-w`).
+    pub timeout_ms: u64,
+    /// Time to live (`-i`); the host's default when `None`.
+    pub ttl: Option<u8>,
+    /// Do not fragment (`-f`).
+    pub dont_fragment: bool,
+    pub v4: bool,
+    pub v6: bool,
+}
+
+/// What the host's ping reports, one event per line `PING` prints.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PingEvent {
+    /// The target resolved to `address`; the first event.
+    Start { address: std::net::IpAddr },
+    /// The target name could not be resolved.
+    UnknownHost,
+    /// An echo reply: payload bytes, round trip in milliseconds, time to live.
+    Reply { from: std::net::IpAddr, bytes: u32, time_ms: f64, ttl: Option<u8> },
+    /// No reply within the timeout.
+    Timeout,
+    /// A router answered that the destination cannot be reached.
+    Unreachable { from: std::net::IpAddr },
+    /// A router answered that the time to live ran out.
+    TtlExpired { from: std::net::IpAddr },
+}
+
+/// A ping the host is running, read with [`Host::ping_next`].
+pub type PingId = u32;
 
 /// A socket (`NETSTAT`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -444,6 +535,40 @@ pub trait Host {
     ) -> io::Result<Vec<u8>> {
         Err(io::ErrorKind::Unsupported.into())
     }
+    /// Flushes the resolver cache or releases/renews leases (`IPCONFIG /FLUSHDNS /RELEASE /RENEW`).
+    /// `PermissionDenied`: the caller lacks the privilege; `NotFound`: no adapter matches;
+    /// `Unsupported`: the host has no tool for it.
+    fn network_action(&mut self, _action: &NetworkAction) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+    /// The resolver cache (`IPCONFIG /DISPLAYDNS`); `None` when the host cannot show it.
+    fn dns_cache(&self) -> Option<Vec<CachedRecord>> {
+        None
+    }
+    /// The host's routes, IPv4 and IPv6.
+    fn routes(&self) -> Vec<Route> {
+        Vec::new()
+    }
+    /// The traffic counters of every adapter.
+    fn interface_counters(&self) -> Vec<InterfaceCounters> {
+        Vec::new()
+    }
+    /// The protocol counters of the host's IP stack, named `Protocol.Counter` as the SNMP MIBs
+    /// (RFC 4293, 4022, 4113, 4292) name them: `Ip.InReceives`, `Tcp.ActiveOpens`, `Ip6.InReceives`.
+    fn protocol_counters(&self) -> Vec<(String, i64)> {
+        Vec::new()
+    }
+    /// Starts the host's ping (`PING` of a target that is not loopback). `Unsupported`: the host
+    /// has none.
+    fn ping_start(&mut self, _request: &PingRequest) -> io::Result<PingId> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+    /// The next event of a running ping, as it happens; `None` when it has ended.
+    fn ping_next(&mut self, _ping: PingId) -> Option<PingEvent> {
+        None
+    }
+    /// Stops a running ping early (the output went away, or Ctrl+C).
+    fn ping_stop(&mut self, _ping: PingId) {}
     /// Ends a process: asks it to (`force` false, SIGTERM) or kills it (SIGKILL).
     fn kill(&mut self, _pid: u32, _force: bool) -> io::Result<()> {
         Err(io::ErrorKind::Unsupported.into())

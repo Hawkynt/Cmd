@@ -11,8 +11,12 @@ mod keys;
 mod lineedit;
 mod media;
 mod mkfs;
+#[cfg(unix)]
+mod netaction;
 mod os_host;
 mod os_version;
+#[cfg(unix)]
+mod ping;
 mod processes;
 mod shellenv;
 mod sysinfo;
