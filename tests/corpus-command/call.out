@@ -1,0 +1,11 @@
+[file]
+inner
+[type]
+[echo on]
+
+>echo on-inner
+on-inner
+[chain]
+chained
+[after]
+OUT3 made
