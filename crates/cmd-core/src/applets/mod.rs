@@ -14,6 +14,7 @@ mod forfiles;
 mod format;
 mod mem;
 mod net;
+mod nslookup;
 mod ping;
 mod reg;
 mod replace;
@@ -85,7 +86,7 @@ pub fn lookup<H: Host>(name: &str, dialect: Dialect) -> Option<Applet<H>> {
             "ipconfig" => Some(net::ipconfig),
             "netstat" => Some(net::netstat),
             "route" => Some(net::route),
-            "nslookup" => Some(net::nslookup),
+            "nslookup" => Some(nslookup::nslookup),
             "taskkill" => Some(taskkill::taskkill),
             "forfiles" => Some(forfiles::forfiles),
             "clip" => Some(console::clip),

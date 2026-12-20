@@ -1,11 +1,10 @@
-//! `HOSTNAME`, `WHOAMI`, `IPCONFIG`, `NETSTAT` and `NSLOOKUP` (cmd), in cmd.exe's layout.
+//! `HOSTNAME`, `WHOAMI`, `IPCONFIG` and `NETSTAT` (cmd), in cmd.exe's layout.
 
 use std::io;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{Ipv4Addr, SocketAddr};
 
 use super::done;
 use crate::argv::split_program_args;
-use crate::dns;
 use crate::host::{CachedRecord, Connection, Host, Interface, InterfaceCounters, NetworkAction, NetworkInfo, Route};
 use crate::interp::{Flow, Interpreter, Io};
 
@@ -659,126 +658,6 @@ pub fn route<H: Host>(me: &mut Interpreter<H>, rest: &str, io: &Io) -> Flow {
             done(me, 1)
         }
     }
-}
-
-/// One DNS question to `server`; `None` when nothing (usable) came back.
-fn ask<H: Host>(me: &mut Interpreter<H>, server: IpAddr, name: &str, kind: u16) -> Option<dns::Response> {
-    let id = (me.host.random() & 0xFFFF) as u16;
-    let request = dns::query(id, name, kind);
-    for _ in 0..2 {
-        if let Ok(answer) = me.host.udp_exchange(SocketAddr::new(server, 53), &request, 2000) {
-            if let Some(r) = dns::parse(&answer).filter(|r| r.id == id) {
-                return Some(r);
-            }
-        }
-    }
-    None
-}
-
-fn ptr_name(response: &dns::Response) -> Option<String> {
-    response.answers.iter().find_map(|r| match &r.data {
-        dns::Data::Name(n) if r.kind == dns::PTR => Some(n.clone()),
-        _ => None,
-    })
-}
-
-pub fn nslookup<H: Host>(me: &mut Interpreter<H>, rest: &str, io: &Io) -> Flow {
-    let args: Vec<String> = split_program_args(rest).into_iter().filter(|a| !a.starts_with('-')).collect();
-    let Some(target) = args.first().cloned() else {
-        me.errln(io, "*** Interactive mode is not supported.");
-        return done(me, 1);
-    };
-    let net = me.host.network().unwrap_or_default();
-    let server = match args.get(1) {
-        Some(s) => s.parse::<IpAddr>().ok(),
-        None => net.dns_servers.first().copied(),
-    };
-    let Some(server) = server else {
-        me.errln(io, "*** Can't find server address.");
-        return done(me, 1);
-    };
-    let server_name = ask(me, server, &dns::reverse_name(server), dns::PTR)
-        .as_ref()
-        .and_then(ptr_name)
-        .unwrap_or_else(|| "UnKnown".into());
-    me.outln(io, &format!("Server:  {server_name}"));
-    me.outln(io, &format!("Address:  {server}"));
-    me.outln(io, "");
-
-    let questions: Vec<(String, u16)> = match target.parse::<IpAddr>() {
-        Ok(ip) => vec![(dns::reverse_name(ip), dns::PTR)],
-        Err(_) => vec![(target.clone(), dns::AAAA), (target.clone(), dns::A)],
-    };
-    let mut answers = Vec::new();
-    let (mut authoritative, mut nxdomain, mut answered) = (true, false, false);
-    for (name, kind) in &questions {
-        if let Some(r) = ask(me, server, name, *kind) {
-            answered = true;
-            authoritative &= r.authoritative;
-            nxdomain |= r.rcode == dns::NXDOMAIN;
-            answers.extend(r.answers);
-        }
-    }
-    if !answered {
-        me.errln(io, &format!("*** Request to {server_name} timed-out"));
-        return done(me, 1);
-    }
-    if nxdomain || answers.is_empty() {
-        me.errln(io, &format!("*** {server_name} can't find {target}: Non-existent domain"));
-        return done(me, 1);
-    }
-    if !authoritative {
-        me.outln(io, "Non-authoritative answer:");
-    }
-    if let Ok(ip) = target.parse::<IpAddr>() {
-        let name = answers.iter().find_map(|r| match &r.data {
-            dns::Data::Name(n) if r.kind == dns::PTR => Some(n.clone()),
-            _ => None,
-        });
-        me.outln(io, &format!("Name:    {}", name.unwrap_or_default()));
-        me.outln(io, &format!("Address:  {ip}"));
-        me.outln(io, "");
-        return done(me, 0);
-    }
-    let mut aliases: Vec<String> = Vec::new();
-    let mut canonical = target.trim_end_matches('.').to_string();
-    for r in &answers {
-        if let dns::Data::Name(n) = &r.data {
-            if r.kind == dns::CNAME && r.name.eq_ignore_ascii_case(&canonical) {
-                if !aliases.iter().any(|a| a.eq_ignore_ascii_case(&r.name)) {
-                    aliases.push(r.name.clone());
-                }
-                canonical = n.clone();
-            }
-        }
-    }
-    let mut addresses: Vec<IpAddr> = Vec::new();
-    for r in &answers {
-        if let dns::Data::Address(a) = r.data {
-            if !addresses.contains(&a) {
-                addresses.push(a);
-            }
-        }
-    }
-    me.outln(io, &format!("Name:    {canonical}"));
-    match addresses.as_slice() {
-        [] => {}
-        [one] => me.outln(io, &format!("Address:  {one}")),
-        [first, others @ ..] => {
-            me.outln(io, &format!("Addresses:  {first}"));
-            for a in others {
-                me.outln(io, &format!("          {a}"));
-            }
-        }
-    }
-    if let [first, others @ ..] = aliases.as_slice() {
-        me.outln(io, &format!("Aliases:  {first}"));
-        for a in others {
-            me.outln(io, &format!("          {a}"));
-        }
-    }
-    me.outln(io, "");
-    done(me, 0)
 }
 
 #[cfg(test)]
