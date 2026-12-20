@@ -30,6 +30,11 @@ struct World {
     formats: Vec<(String, Option<String>, u32)>,
     erased: u64,
     killed: Vec<(u32, bool)>,
+    /// Ctrl+C arrives once stdout holds this many "tick" lines (each fires once, in order).
+    interrupt_at_ticks: Vec<usize>,
+    /// Ctrl+C arrives on this call of `take_interrupt` (counted from 1).
+    interrupt_on_call: Option<usize>,
+    interrupt_calls: usize,
 }
 
 #[derive(Clone, Default)]
@@ -88,6 +93,19 @@ impl Host for FakeHost {
     fn console_write(&mut self, err: bool, data: &[u8]) {
         let mut w = self.0.borrow_mut();
         if err { w.stderr.extend_from_slice(data) } else { w.stdout.extend_from_slice(data) }
+    }
+    fn take_interrupt(&mut self) -> bool {
+        let mut w = self.0.borrow_mut();
+        w.interrupt_calls += 1;
+        if w.interrupt_on_call == Some(w.interrupt_calls) {
+            return true;
+        }
+        let ticks = String::from_utf8_lossy(&w.stdout).matches("tick").count();
+        if w.interrupt_at_ticks.first().is_some_and(|n| ticks >= *n) {
+            w.interrupt_at_ticks.remove(0);
+            return true;
+        }
+        false
     }
     fn console_read_line(&mut self) -> Option<String> {
         let mut w = self.0.borrow_mut();
@@ -610,4 +628,71 @@ fn taskkill_ends_processes_by_number_and_name() {
     );
     assert_eq!(host.stderr(), "ERROR: The process \"calc.exe\" not found.\n");
     assert_eq!(code, 128);
+}
+
+// ------------------------------------------------------------------ Ctrl+C (spec §8, "Interrupting a batch file")
+
+const LOOP: &str = "@echo off\r\n:again\r\necho tick\r\ngoto again\r\n";
+
+fn interrupted(ticks: &[usize], keys: &str) -> FakeHost {
+    let host = given();
+    host.file("C:\\tools\\loop.bat", LOOP);
+    let mut w = host.0.borrow_mut();
+    w.interrupt_at_ticks = ticks.to_vec();
+    w.keys = keys.chars().map(Key::Pressed).collect();
+    drop(w);
+    host
+}
+
+#[test]
+fn ctrl_c_answered_y_ends_the_batch_file() {
+    let host = interrupted(&[3], "Y");
+    interpreter(&host, Options::default()).run_batch("C:\\tools\\loop.bat", "loop", "");
+    assert_eq!(host.stdout(), "tick\ntick\ntick\nTerminate batch job (Y/N)? Y\n");
+}
+
+#[test]
+fn ctrl_c_answered_n_goes_on_and_another_key_asks_again() {
+    let host = interrupted(&[3, 5], "NxY");
+    interpreter(&host, Options::default()).run_batch("C:\\tools\\loop.bat", "loop", "");
+    assert_eq!(
+        host.stdout(),
+        "tick\ntick\ntick\nTerminate batch job (Y/N)? N\ntick\ntick\n\
+         Terminate batch job (Y/N)? \nTerminate batch job (Y/N)? Y\n"
+    );
+}
+
+#[test]
+fn ctrl_c_ends_the_calling_batch_files_too() {
+    let host = interrupted(&[2], "y");
+    host.file("C:\\tools\\outer.bat", "@echo off\r\ncall loop.bat\r\necho after\r\n");
+    interpreter(&host, Options::default()).run_batch("C:\\tools\\outer.bat", "outer", "");
+    assert_eq!(host.stdout(), "tick\ntick\nTerminate batch job (Y/N)? Y\n");
+}
+
+#[test]
+fn ctrl_c_outside_a_batch_file_ends_the_command_line_without_asking() {
+    let host = interrupted(&[3], "");
+    interpreter(&host, Options::default()).run_line("for /l %i in (1,1,10) do @echo tick");
+    assert_eq!(host.stdout(), "tick\ntick\ntick\n");
+}
+
+#[test]
+fn the_question_goes_to_the_console_not_to_redirected_output() {
+    let host = interrupted(&[], "Y");
+    host.0.borrow_mut().interrupt_on_call = Some(40);
+    host.file("C:\\work\\out.txt", "");
+    host.file("C:\\tools\\redir.bat", "@echo off\r\n:again\r\n(echo tick)>>C:\\work\\out.txt\r\ngoto again\r\n");
+    interpreter(&host, Options::default()).run_batch("C:\\tools\\redir.bat", "redir", "");
+    assert_eq!(host.stdout(), "Terminate batch job (Y/N)? Y\n");
+    let out = String::from_utf8(host.0.borrow().files["C:\\WORK\\OUT.TXT"].1.clone().unwrap()).unwrap();
+    assert!(out.starts_with("tick\n") && !out.contains("Terminate"), "{out}");
+}
+
+#[test]
+fn command_asks_the_ms_dos_question_on_a_new_line() {
+    let host = interrupted(&[1], "Y");
+    let options = Options { dialect: Dialect::Command, extensions: false, ..Options::default() };
+    interpreter(&host, options).run_batch("C:\\tools\\loop.bat", "loop", "");
+    assert_eq!(host.stdout(), "tick\n\nTerminate batch job (Y/N)?Y\n");
 }

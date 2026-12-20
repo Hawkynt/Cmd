@@ -323,6 +323,8 @@ impl<H: Host> Interpreter<H> {
                 self.host.console_write(false, prompt.as_bytes());
             }
             let Some(mut text) = self.host.console_edit_line(&self.cwd) else { break };
+            // An interrupt while the line was typed belongs to the line editor, not to the line.
+            self.host.take_interrupt();
             while parse::parse_line(&expand::percent(&text, false, self)) == Err(ParseError::Incomplete) {
                 self.host.console_write(false, b"More? ");
                 match self.host.console_read_line() {
@@ -520,6 +522,36 @@ impl<H: Host> Interpreter<H> {
         }
     }
 
+    /// Ctrl+C in a batch file: `Terminate batch job (Y/N)?` on the console until Y or N; true for
+    /// Y, or when the console has no more input (spec §8, "Interrupting a batch file").
+    fn ask_terminate(&mut self) -> bool {
+        let nl = self.host.newline();
+        // COMMAND.COM's message 224 (COMMAND.SKL, MS-DOS 4.0): CR LF, then the question.
+        let question = if self.dialect == Dialect::Command {
+            format!("{nl}Terminate batch job (Y/N)?")
+        } else {
+            "Terminate batch job (Y/N)? ".to_string()
+        };
+        loop {
+            self.host.console_write(false, question.as_bytes());
+            let answer = match self.host.console_read_key(None) {
+                Key::Pressed(c) if c.eq_ignore_ascii_case(&'y') => Some(true),
+                Key::Pressed(c) if c.eq_ignore_ascii_case(&'n') => Some(false),
+                Key::Pressed(_) => None,
+                Key::TimedOut | Key::End => Some(true),
+            };
+            let shown = match answer {
+                Some(true) => format!("Y{nl}"),
+                Some(false) => format!("N{nl}"),
+                None => nl.to_string(),
+            };
+            self.host.console_write(false, shown.as_bytes());
+            if let Some(yes) = answer {
+                return yes;
+            }
+        }
+    }
+
     fn echo_command(&mut self, text: &str) {
         let nl = self.host.newline();
         let shown = text.trim_start().replace('\n', nl);
@@ -629,6 +661,9 @@ impl<H: Host> Interpreter<H> {
     /// Executes a node.
     pub fn exec(&mut self, node: &Node, io: &Io) -> Flow {
         if self.broken_pipe.is_some() {
+            return Flow::Abort;
+        }
+        if self.host.take_interrupt() && (!self.in_batch() || self.ask_terminate()) {
             return Flow::Abort;
         }
         match node {

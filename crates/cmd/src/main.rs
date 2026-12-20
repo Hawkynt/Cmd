@@ -7,6 +7,7 @@ mod drives;
 mod formatting;
 #[cfg(not(windows))]
 mod glob;
+mod interrupt;
 mod keys;
 // The Windows console edits lines itself.
 #[cfg(unix)]
@@ -212,9 +213,12 @@ fn run() -> i32 {
     let mut interp = Interpreter::new(host, env, &cwd, options);
 
     match mode {
-        Mode::Run(line) => interp.run_line(&strip_outer_quotes(&line)),
+        Mode::Run(line) => {
+            interrupt::install(true);
+            interp.run_line(&strip_outer_quotes(&line))
+        }
         Mode::Keep(line) => {
-            survive_interrupts();
+            interrupt::install(false);
             interp.run_line(&strip_outer_quotes(&line));
             match interp.exit_requested() {
                 Some(code) => code,
@@ -222,6 +226,7 @@ fn run() -> i32 {
             }
         }
         Mode::Script(path, args) => {
+            interrupt::install(true);
             let host_path = std::path::absolute(&path).unwrap_or_else(|_| path.clone().into());
             let win = interp.host.drives.to_windows(&host_path);
             let before = snapshot(&interp);
@@ -230,6 +235,7 @@ fn run() -> i32 {
             code
         }
         Mode::Boot => {
+            interrupt::install(false);
             let config = match std::env::var_os("CMD_CONFIG") {
                 Some(path) => {
                     interp.host.drives.to_windows(&std::path::absolute(&path).unwrap_or_else(|_| path.into()))
@@ -239,7 +245,7 @@ fn run() -> i32 {
             interp.boot(&config)
         }
         Mode::Interactive => {
-            survive_interrupts();
+            interrupt::install(false);
             if interp.host_is_interactive() {
                 println!("{}\n(c) Hawkynt. Licensed under LGPL-3.0-or-later.", interp.version_banner());
             }
@@ -296,20 +302,6 @@ fn strip_outer_quotes(line: &str) -> String {
         return t[1..t.len() - 1].to_string();
     }
     line.to_string()
-}
-
-/// Ctrl+C ends the program running in the foreground, not the interactive shell: the shell takes
-/// SIGINT with a handler that does nothing. A handler, unlike ignoring the signal, is reset when a
-/// child program starts, so the child still stops.
-fn survive_interrupts() {
-    #[cfg(unix)]
-    {
-        extern "C" fn nothing(_: libc::c_int) {}
-        // SAFETY: installs an async-signal-safe handler that touches nothing.
-        unsafe {
-            libc::signal(libc::SIGINT, nothing as extern "C" fn(libc::c_int) as libc::sighandler_t);
-        }
-    }
 }
 
 /// The process environment, with the variables batch files expect from Windows.

@@ -204,6 +204,7 @@ Keywords are matched case-insensitively and only as whole words. The tree types 
 
 - `GOTO label` searches from the line after the current one to the end, then from the top. Labels
   compare case-insensitively up to the first delimiter. A missing label ends all batch processing.
+- An interrupt answered with Y ends all batch processing (§8).
 - `GOTO :EOF` and `EXIT /B [n]` leave the current frame; `EXIT [n]` ends the interpreter. Without
   `n`, the code is the current ERRORLEVEL.
 - `CALL :label args` pushes a frame on the same script (`%0` is `:label`); `CALL file.bat args`
@@ -424,7 +425,17 @@ other dialect the name falls through to program lookup like any unknown command.
   PgUp PgDn walk the history (`DOSKEY /HISTORY`), F1 and F3 copy from the last command, Tab and
   Shift+Tab complete file names in turn (quoted when they hold a blank), Ctrl+C cancels the line,
   Ctrl+D or Ctrl+Z ends the session. Ctrl+C while a program runs stops the program, not the shell.
-  ⚠️ A batch file running at the prompt is not offered *Terminate batch job (Y/N)?*.
+- **Interrupting a batch file.** Ctrl+C while a batch file runs ends the program in the foreground
+  (if any) and, before the next command, asks `Terminate batch job (Y/N)? ` (the terminal has
+  already shown `^C` in front of it, as cmd.exe's console does). `Y` ends every batch frame (as a
+  missing label does, §5.1) and returns to the prompt or ends `cmd /c`; `N` goes on with the next
+  command; any other key asks again (hypothesis, SS64's description; the console question cannot be
+  recorded by the corpus). The question goes to the console, never to a redirected stdout, and
+  ERRORLEVEL is left as it was. COMMAND asks MS-DOS's `Terminate batch job (Y/N)?` on a new line
+  (message 224 of `COMMAND.SKL`, MS-DOS 4.0). Outside a batch file Ctrl+C ends the rest of the
+  command line (a `FOR` loop typed at the prompt stops). Under `cmd /c` and `cmd script.bat` a
+  second Ctrl+C before the first was answered ends the interpreter at once (exit code 130), so a
+  long-running built-in can always be stopped.
 - **Registry.** `REG` and `SETX` keep the registry as `.reg` text (*Windows Registry Editor Version
   5.00*) in `CMD_REGISTRY`, else `registry.reg` in `$XDG_CONFIG_HOME/cmd` (`~/.config/cmd`). A new
   session starts with the variables saved in `HKCU\Environment` that its environment lacks

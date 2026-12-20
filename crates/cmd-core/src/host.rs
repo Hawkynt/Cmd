@@ -289,6 +289,10 @@ pub trait Host {
     fn console_write(&mut self, err: bool, data: &[u8]);
     /// Reads one line from the console, without its line ending; `None` at end of input.
     fn console_read_line(&mut self) -> Option<String>;
+    /// Reports, and clears, whether the user interrupted (Ctrl+C) since the last call.
+    fn take_interrupt(&mut self) -> bool {
+        false
+    }
     /// Waits for one key press (`PAUSE`).
     fn console_wait_key(&mut self) {
         self.console_read_line();

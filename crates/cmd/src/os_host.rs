@@ -390,6 +390,10 @@ impl Host for OsHost {
         crate::processes::list()
     }
 
+    fn take_interrupt(&mut self) -> bool {
+        crate::interrupt::take()
+    }
+
     fn console_read_key(&mut self, timeout_ms: Option<u64>) -> Key {
         crate::keys::read_key(timeout_ms)
     }
@@ -859,6 +863,9 @@ impl OsHost {
         {
             use std::os::unix::process::ExitStatusExt;
             if let Some(sig) = status.signal() {
+                if sig == libc::SIGINT {
+                    crate::interrupt::note();
+                }
                 return Ok(128 + sig);
             }
         }
