@@ -5,6 +5,8 @@ mod console;
 mod dosattrib;
 mod drives;
 mod formatting;
+#[cfg(not(windows))]
+mod glob;
 mod keys;
 // The Windows console edits lines itself.
 #[cfg(unix)]

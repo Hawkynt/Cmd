@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::io::{BufRead, Cursor, Read, Write};
 use std::rc::Rc;
 
-use crate::argv::{split_batch_args, split_program_args};
+use crate::argv::{split_batch_args, split_program_args_quoted};
 use crate::ast::*;
 use crate::env::Environment;
 use crate::expand::{self, Expander};
@@ -1202,9 +1202,11 @@ impl<H: Host> Interpreter<H> {
     }
 
     pub(crate) fn spawn(&mut self, path: &str, rest: &str, io: &Io, wait: bool) -> Flow {
+        let (args, quoted) = split_program_args_quoted(rest).into_iter().unzip();
         let request = SpawnRequest {
             program: path.to_string(),
-            args: split_program_args(rest),
+            args,
+            quoted,
             raw_args: rest.to_string(),
             cwd: self.cwd.clone(),
             env: self.env.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),

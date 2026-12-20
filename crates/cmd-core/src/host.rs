@@ -269,6 +269,9 @@ pub struct SpawnRequest {
     pub program: String,
     /// The arguments after the program name, split by the Windows rules.
     pub args: Vec<String>,
+    /// For each of `args`, whether a quote took part in it (such an argument is never
+    /// wildcard-expanded, spec §8).
+    pub quoted: Vec<bool>,
     /// The arguments exactly as written, for hosts that pass a raw command line.
     pub raw_args: String,
     pub cwd: String,

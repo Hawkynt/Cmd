@@ -53,6 +53,8 @@ changes beyond that is taken from COMMAND.COM's own source (MS-DOS 4.0, MIT, see
 | **drive map** | The host's table from drive letters to host directories, devices and disk images. |
 | **medium** | A floppy, portable disk or optical disc the host found, mounted or not. |
 | **drive state** | *ready* (its root can be read), *not ready* (a medium without a file system the host can reach) or *missing* (no such drive). |
+| **native program** | A host executable that is not a Windows program (no `.exe`/`.com`/`.bat`/`.cmd`), found by §5.4. |
+| **wildcard expansion** | Replacing an unquoted `*`/`?` argument of a native program by the names it matches (§8). |
 | **applet** | A Windows or DOS console tool reimplemented because Unix has no such tool, or one of that name doing something else (§7). |
 
 ## 3. Phases
@@ -399,6 +401,17 @@ other dialect the name falls through to program lookup like any unknown command.
   takes it, so quotes and backslashes survive. For a native program, an argument that is an absolute path on a mapped drive is
   translated to the host path; a relative one containing `\` is translated when it names something
   that exists. Everything else is passed unchanged.
+- **Wildcards for native programs.** A Windows program expands `*` and `?` in its own arguments; a
+  Unix program expects the shell to. So when the host starts a *native program* (not a batch file,
+  applet, built-in, or a `.exe`/`.com` run through `CMD_EXE_RUNNER`), an argument that holds `*` or
+  `?` in its last path component, was not quoted on the command line, and matches at least one entry
+  is replaced by its matches. The matches are sorted case-insensitively and keep the argument's own
+  spelling: a relative pattern gives relative names (with the directories as they are spelled on
+  disk), a drive path gives host paths, a Unix path (`/etc/*.conf`) stays one. An argument with no
+  match is passed unchanged. Names starting with `.` match only a pattern that starts with `.`.
+  Matching is case-insensitive and follows cmd's wildcard rules (`*.*` matches every name), as for
+  every path (*Case*). `CMD_GLOB=0` turns the expansion off. Windows hosts never expand: the
+  program's runtime does.
 - **Windows programs.** A `.exe`/`.com` is started through `CMD_EXE_RUNNER` (e.g. `wine`) when that
   variable is set; otherwise it is reported as not runnable.
 - **Line endings.** Output uses LF; on Windows CRLF.

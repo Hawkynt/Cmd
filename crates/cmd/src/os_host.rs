@@ -747,7 +747,20 @@ impl OsHost {
         if is_this_interpreter(&program) {
             cmd.arg(crate::RAW_ARGS).arg(request.raw_args.trim_start());
         } else {
-            cmd.args(request.args.iter().map(|a| self.translate_arg(a, &cwd)));
+            // A native program gets its wildcards expanded; a Windows program expands its own.
+            let glob = ext != "exe"
+                && ext != "com"
+                && !request.env.iter().any(|(k, v)| k.eq_ignore_ascii_case("CMD_GLOB") && v.trim() == "0");
+            for (i, arg) in request.args.iter().enumerate() {
+                let quoted = request.quoted.get(i).copied().unwrap_or(true);
+                let names = glob
+                    .then(|| crate::glob::expand(arg, quoted, &request.cwd, &cwd, |w| self.drives.resolve(w)))
+                    .flatten();
+                match names {
+                    Some(names) => cmd.args(names),
+                    None => cmd.arg(self.translate_arg(arg, &cwd)),
+                };
+            }
         }
         cmd.current_dir(&cwd);
         cmd.env_clear();
