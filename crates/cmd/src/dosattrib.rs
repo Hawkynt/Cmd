@@ -49,7 +49,7 @@ pub fn read(path: &Path, is_dir: bool) -> (bool, bool, bool) {
 #[cfg(windows)]
 pub fn write(path: &Path, attributes: &Attributes) -> io::Result<()> {
     // One call for all four: std's set_permissions would put back the attributes it read before.
-    let bits = parse(format(attributes).as_bytes()).unwrap_or(0) | attributes.readonly as u32 * READONLY;
+    let bits = parse(format(attributes).as_bytes()).unwrap_or(0) | (attributes.readonly as u32 * READONLY);
     set_attributes(path, bits)
 }
 

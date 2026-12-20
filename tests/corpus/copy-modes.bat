@@ -6,35 +6,31 @@ copy ..\_ctrlz.bin a.bin >nul
 copy ..\_c.bin c.bin >nul
 echo --single
 copy a.bin o1.bin
-call :size o1.bin
+for %%f in (o1.bin) do echo size %%~zf
 echo --concat
 copy a.bin+c.bin o2.bin
-call :size o2.bin
+for %%f in (o2.bin) do echo size %%~zf
 echo --concat-b
 copy /b a.bin+c.bin o3.bin
-call :size o3.bin
+for %%f in (o3.bin) do echo size %%~zf
 echo --a-src
 copy /a a.bin o4.bin
-call :size o4.bin
+for %%f in (o4.bin) do echo size %%~zf
 echo --a-then-b
 copy /a a.bin /b c.bin o5.bin
-call :size o5.bin
+for %%f in (o5.bin) do echo size %%~zf
 echo --src-a
 copy a.bin /a o6.bin
-call :size o6.bin
+for %%f in (o6.bin) do echo size %%~zf
 echo --dst-b
 copy /a a.bin o7.bin /b
-call :size o7.bin
+for %%f in (o7.bin) do echo size %%~zf
 echo --a-concat
 copy /a a.bin+c.bin o8.bin
-call :size o8.bin
+for %%f in (o8.bin) do echo size %%~zf
 echo --b-concat-dst-a
 copy /b a.bin+c.bin o9.bin /a
-call :size o9.bin
+for %%f in (o9.bin) do echo size %%~zf
 echo --concat-wild
 copy *.bin all.out
-call :size all.out
-goto :eof
-:size
-for %%f in (%1) do echo size %%~zf
-goto :eof
+for %%f in (all.out) do echo size %%~zf
