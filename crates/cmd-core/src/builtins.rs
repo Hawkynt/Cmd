@@ -1002,7 +1002,11 @@ impl<H: Host> Interpreter<H> {
                     self.outln(io, "");
                     return true;
                 }
-                'n' => return false,
+                'n' => {
+                    // Back to the start of the line, without a new one (recorded).
+                    self.out(io, "\r");
+                    return false;
+                }
                 _ => self.outln(io, ""),
             }
         }
