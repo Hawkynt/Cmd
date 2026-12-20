@@ -134,12 +134,15 @@ are substituted on every execution. In `%~nxf` with variable `f`, the longest mo
 followed by an active variable wins. Inner loops shadow outer ones. Substituted text is never
 re-parsed: an `&` in a file name stays literal.
 
-### Phase 5 — delayed expansion ✅ ⚠️
+### Phase 5 — delayed expansion ✅
 
 With delayed expansion on, text containing `!` is expanded again: `!NAME!` (with the same
 substring and replacement edits as phase 1), undefined → removed, a lone `!` removed, `^x` → `x`.
-Text without `!` is left alone, carets included. ⚠️ cmd applies this per token; this applies it per
-command.
+Text without `!` is left alone, carets included. The unit is the whole command, not the token: one
+`!` anywhere takes the carets out of every token, quoted ones and IF operands included, and
+`^!` is a literal `!`. Recorded from cmd.exe with x=1: `echo ^^^^ ^^!x!` prints `^ !x`,
+`echo !x! ^^^^ "^^" ^^^^!x!` prints `1 ^ "^" ^1`, `echo ^^^^` prints `^^`, and `echo hi >!f!`
+writes to the file `f` names (tests/corpus/quirks-delayed-tokens).
 
 ## 4. Phase 2 grammar
 

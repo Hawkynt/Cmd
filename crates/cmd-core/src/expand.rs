@@ -454,4 +454,15 @@ mod tests {
         assert_eq!(delayed("no bang ^here", &f), "no bang ^here");
         assert_eq!(delayed("lone ! bang", &f), "lone  bang");
     }
+
+    #[test]
+    fn delayed_expansion_works_on_the_whole_command_not_per_token() {
+        // Recorded from cmd.exe (tests/corpus/quirks-delayed-tokens): one `!` anywhere takes the
+        // carets out of every token, quoted ones included.
+        let f = fake();
+        assert_eq!(delayed("^^ !name!", &f), "^ World");
+        assert_eq!(delayed("!name! ^^ \"^^\" ^^", &f), "World ^ \"^\" ^");
+        assert_eq!(delayed("^^!name! ^^", &f), "^World ^");
+        assert_eq!(delayed("^!name!", &f), "!name");
+    }
 }
