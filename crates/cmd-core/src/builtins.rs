@@ -836,6 +836,9 @@ impl<H: Host> Interpreter<H> {
     }
 
     fn cmd_del(&mut self, rest: &str, io: &Io) -> Flow {
+        if self.dialect == Dialect::Command {
+            return self.del_dos(rest, io);
+        }
         let (flags, patterns) = switches(rest);
         let quiet = flags.iter().any(|f| f == "Q");
         let recursive = flags.iter().any(|f| f == "S");
@@ -913,6 +916,91 @@ impl<H: Host> Interpreter<H> {
             }
         }
         self.ok()
+    }
+
+    /// MS-DOS 6.22's DEL: one name and `/P` only, hidden and system files left alone, a whole folder
+    /// only after *Are you sure (Y/N)?*, its messages on the console (recorded).
+    fn del_dos(&mut self, rest: &str, io: &Io) -> Flow {
+        let mut each = false;
+        let mut names = Vec::new();
+        for arg in words(rest) {
+            if !arg.starts_with('/') {
+                names.push(arg);
+            } else if arg.eq_ignore_ascii_case("/P") {
+                each = true;
+            } else {
+                self.errln(io, &format!("Invalid switch -  {arg}"));
+                return self.ok();
+            }
+        }
+        let name = match names.as_slice() {
+            [] => return self.fail(io, "Required parameter missing"),
+            [_, extra, ..] => return self.fail(io, &format!("Too many parameters - {extra}")),
+            [name] => name,
+        };
+        let full = self.abs(name);
+        let (dir, pattern) = match self.host.metadata(&full) {
+            Some(m) if m.is_dir => (full.clone(), "*.*".to_string()),
+            _ => (winpath::parent(&full), winpath::file_name(&full).to_string()),
+        };
+        if self.host.metadata(&dir).is_none_or(|m| !m.is_dir) {
+            return self.fail(io, "Path not found");
+        }
+        if (pattern == "*.*" || pattern == "*") && !self.confirm_whole_folder(io) {
+            return self.ok();
+        }
+        let mut entries: Vec<_> = self
+            .host
+            .read_dir(&dir)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|e| !e.info.is_dir && !e.info.hidden && !e.info.system)
+            .filter(|e| winpath::wildcard_match(&pattern, &e.name))
+            .collect();
+        if entries.is_empty() {
+            return self.fail(io, "File not found");
+        }
+        entries.sort_by_key(|e| e.name.to_lowercase());
+        for entry in entries {
+            let path = winpath::join(&dir, &entry.name);
+            if each && !crate::applets::ask_yes_no(self, io, &format!("{path}, Delete (Y/N)? ")) {
+                continue;
+            }
+            if entry.info.readonly || self.host.remove_file(&path).is_err() {
+                self.errln(io, "Access denied");
+            }
+        }
+        self.ok()
+    }
+
+    /// *All files in directory will be deleted!* / *Are you sure (Y/N)?* on stdout, the key echoed;
+    /// MS-DOS ends the line only after Y (recorded). Another key asks again (hypothesis).
+    fn confirm_whole_folder(&mut self, io: &Io) -> bool {
+        self.outln(io, "All files in directory will be deleted!");
+        loop {
+            self.out(io, "Are you sure (Y/N)?");
+            let answer = if matches!(io.stdin, crate::host::Source::Console) {
+                match self.host.console_read_key(None) {
+                    crate::host::Key::Pressed(c) => Some(c),
+                    _ => None,
+                }
+            } else {
+                self.read_line(io).and_then(|l| l.trim().chars().next())
+            };
+            let Some(c) = answer else {
+                self.outln(io, "");
+                return false;
+            };
+            self.out(io, &c.to_string());
+            match c.to_ascii_lowercase() {
+                'y' => {
+                    self.outln(io, "");
+                    return true;
+                }
+                'n' => return false,
+                _ => self.outln(io, ""),
+            }
+        }
     }
 
     fn cmd_ren(&mut self, rest: &str, io: &Io) -> Flow {
