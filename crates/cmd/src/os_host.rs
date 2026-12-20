@@ -226,6 +226,11 @@ fn info(path: &Path, meta: &fs::Metadata) -> FileInfo {
         archive,
         executable,
         modified: meta.modified().ok().map(|m| local_time(m.into())),
+        modified_nanos: meta
+            .modified()
+            .ok()
+            .and_then(|m| m.duration_since(UNIX_EPOCH).ok())
+            .map_or(0, |d| d.subsec_nanos()),
     }
 }
 

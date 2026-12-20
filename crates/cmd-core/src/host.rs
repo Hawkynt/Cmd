@@ -19,6 +19,9 @@ pub struct FileInfo {
     pub executable: bool,
     /// Last modification, local time.
     pub modified: Option<LocalTime>,
+    /// The nanoseconds of the last modification within its second, so that files written within
+    /// the same hundredth of a second still sort by time (`DIR /OD`).
+    pub modified_nanos: u32,
 }
 
 /// One entry of a directory listing.

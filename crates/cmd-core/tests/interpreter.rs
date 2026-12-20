@@ -48,6 +48,8 @@ struct World {
     started: Vec<(String, Option<String>)>,
     /// The saved registry, as `.reg` text.
     registry: Option<String>,
+    /// What `volume` reports for every drive.
+    volume: Option<VolumeInfo>,
     /// Programs fail to start with this (`Other` as an OS error).
     spawn_error: Option<io::ErrorKind>,
     /// What the host's ping reports, and the requests it was given.
@@ -261,6 +263,9 @@ impl Host for FakeHost {
             .into_iter()
             .map(|letter| DriveInfo { letter, kind: DriveKind::Fixed, state: DriveState::Ready })
             .collect()
+    }
+    fn volume(&mut self, _drive: char) -> Option<VolumeInfo> {
+        self.0.borrow().volume.clone()
     }
     fn registry_load(&self) -> Option<String> {
         self.0.borrow().registry.clone()
@@ -1455,4 +1460,70 @@ fn del_p_asks_for_each_file() {
         assert_eq!(host.stdout(), format!("C:\\work\\a.txt, Delete (Y/N)? {answer}\n"));
         assert_eq!(host.metadata("C:\\work\\a.txt").is_some(), kept, "{answer}");
     }
+}
+
+// ------------------------------------------------------------------ DIR (spec §6)
+
+/// `C:\\work\\pdir` with a.log (10 bytes), b.txt (30), c.txt (20) and the folder zdir, on a
+/// volume with 1,234,567 bytes free.
+fn listing() -> FakeHost {
+    let host = given();
+    host.dir("C:\\work\\pdir").dir("C:\\work\\pdir\\zdir");
+    host.file("C:\\work\\pdir\\a.log", &"x".repeat(10));
+    host.file("C:\\work\\pdir\\b.txt", &"x".repeat(30));
+    host.file("C:\\work\\pdir\\c.txt", &"x".repeat(20));
+    host.0.borrow_mut().volume =
+        Some(VolumeInfo { label: Some("Temp".into()), serial: 0xC4A4_A989, free: 1_234_567, ..Default::default() });
+    host
+}
+
+#[test]
+fn dir_w_lays_names_out_in_columns_and_ends_with_free_space() {
+    let host = listing();
+    let mut i = interpreter(&host, Options::default());
+    i.run_line("cd pdir");
+    i.run_line("dir /w");
+    assert_eq!(
+        host.stdout(),
+        " Volume in drive C is Temp\n Volume Serial Number is C4A4-A989\n\n Directory of C:\\work\\pdir\n\n\
+         [.]     [..]    a.log   b.txt   c.txt   [zdir]  \n\
+         \x20              3 File(s)             60 bytes\n\
+         \x20              3 Dir(s)       1,234,567 bytes free\n"
+    );
+}
+
+#[test]
+fn dircmd_supplies_switches_and_o_keys_add_up() {
+    let host = listing();
+    let mut i = interpreter(&host, Options::default());
+    i.run_line("cd pdir");
+    i.run_line("set DIRCMD=/b /o-n");
+    i.run_line("dir");
+    i.run_line("dir /-b /on /w");
+    let out = host.stdout();
+    assert!(out.starts_with("zdir\nc.txt\nb.txt\na.log\n"), "{out}");
+    assert!(out.contains("[zdir]  c.txt   b.txt   a.log   [..]    [.]     \n"), "{out}");
+}
+
+#[test]
+fn dir_o_breaks_ties_as_cmd_exe_does() {
+    let host = listing();
+    let mut i = interpreter(&host, Options::default());
+    i.run_line("dir /b /oe pdir");
+    assert_eq!(host.stdout(), "zdir\na.log\nc.txt\nb.txt\n");
+}
+
+#[test]
+fn dir_p_pauses_after_a_screenful_on_the_console() {
+    let host = listing();
+    host.0.borrow_mut().console = Some((80, 5));
+    host.0.borrow_mut().keys = vec![Key::Pressed(' '), Key::Pressed(' '), Key::Pressed(' ')];
+    let mut i = interpreter(&host, Options::default());
+    i.run_line("dir /b /p pdir");
+    assert_eq!(host.stdout(), "a.log\nb.txt\nc.txt\nzdir\n");
+    i.run_line("dir /p pdir >nul");
+    host.0.borrow_mut().stdout.clear();
+    i.run_line("dir /w /p pdir");
+    let out = host.stdout();
+    assert_eq!(out.matches("Press any key to continue . . . \n").count(), 1, "{out}");
 }

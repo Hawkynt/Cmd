@@ -957,13 +957,12 @@ impl<H: Host> Interpreter<H> {
     }
 
     fn cmd_dir(&mut self, rest: &str, io: &Io) -> Flow {
-        let (flags, args) = switches(rest);
-        let bare = flags.iter().any(|f| f == "B");
-        let recursive = flags.iter().any(|f| f == "S");
-        let attr = flags
-            .iter()
-            .find(|f| f.starts_with('A'))
-            .map(|f| f.trim_start_matches('A').trim_start_matches(':').to_string());
+        // DIRCMD's switches come first; the command line's follow them.
+        let preset = self.env.get("DIRCMD").unwrap_or("").to_string();
+        let (mut flags, _) = switches(&preset);
+        let (line_flags, args) = switches(rest);
+        flags.extend(line_flags);
+        let opts = DirOptions::parse(&flags);
         let target = args.first().cloned().unwrap_or_else(|| ".".into());
         let mut full = self.abs(&target);
         if winpath::drive_of(&full).is_some_and(|d| !self.drive_usable(d, io)) {
@@ -974,75 +973,124 @@ impl<H: Host> Interpreter<H> {
             pattern = winpath::file_name(&full).to_string();
             full = winpath::parent(&full);
         }
-        let want = |is_dir: bool, hidden: bool| -> bool {
-            match attr.as_deref() {
-                None => !hidden,
-                Some("") => true,
-                Some(a) if a.contains("-D") => !is_dir,
-                Some(a) if a.contains('D') => is_dir,
-                Some(_) => true,
-            }
-        };
+        let volume = winpath::drive_of(&full).and_then(|d| self.host.volume(d));
         let mut dirs = vec![full.clone()];
         let mut found_any = false;
-        let mut total_files = 0u64;
-        let mut total_bytes = 0u64;
+        let (mut total_files, mut total_bytes, mut total_dirs) = (0u64, 0u64, 0u64);
         let mut i = 0;
-        if !bare {
+        let mut pager = (opts.pause && matches!(io.stdout, crate::host::Sink::Console))
+            .then(|| self.host.console_size())
+            .flatten()
+            .map(|(_, rows)| (usize::from(rows).saturating_sub(1).max(1), 0usize));
+        let mut say = |me: &mut Self, line: &str| {
+            if let Some((page, used)) = pager.as_mut() {
+                if *used >= *page {
+                    me.out(io, "Press any key to continue . . . ");
+                    let _ = me.host.console_read_key(None);
+                    me.outln(io, "");
+                    *used = 0;
+                }
+                *used += 1;
+            }
+            me.outln(io, line);
+        };
+        if !opts.bare {
             let drive = winpath::drive_of(&full).unwrap_or('C');
-            self.outln(io, &format!(" Volume in drive {drive} has no label."));
-            self.outln(io, " Volume Serial Number is 0000-0000");
+            let lines = crate::applets::volume_lines(drive, &volume.clone().unwrap_or_default(), " ");
+            for l in lines {
+                say(self, &l);
+            }
         }
+        let columns = self.host.console_size().map_or(80, |(c, _)| usize::from(c));
         while i < dirs.len() {
             let d = dirs[i].clone();
             let mut entries = self.host.read_dir(&d).unwrap_or_default();
             entries.sort_by_key(|e| e.name.to_lowercase());
-            if recursive {
+            if opts.recursive {
                 dirs.extend(
                     entries.iter().filter(|e| e.info.is_dir && !e.info.hidden).map(|e| winpath::join(&d, &e.name)),
                 );
             }
-            let shown: Vec<_> = entries
+            let mut shown: Vec<crate::host::DirEntry> = entries
                 .into_iter()
-                .filter(|e| winpath::wildcard_match(&pattern, &e.name) && want(e.info.is_dir, e.info.hidden))
+                .filter(|e| winpath::wildcard_match(&pattern, &e.name) && opts.filter.matches(&e.info))
                 .collect();
+            // `.` and `..` head a listing of every name in a folder below a root.
+            let is_root = winpath::split_drive(&d).1.trim_matches('\\').is_empty();
+            if !opts.bare && !is_root && (pattern == "*" || pattern == "*.*") {
+                let dot = |name: &str| crate::host::DirEntry {
+                    name: name.to_string(),
+                    info: crate::host::FileInfo {
+                        is_dir: true,
+                        modified: self.host.metadata(&d).and_then(|m| m.modified),
+                        ..Default::default()
+                    },
+                };
+                if opts.filter.matches(&dot(".").info) {
+                    shown.insert(0, dot(".."));
+                    shown.insert(0, dot("."));
+                }
+            }
             if shown.is_empty() {
                 i += 1;
                 continue;
             }
+            if let Some(order) = &opts.order {
+                order.sort(&mut shown);
+            }
             found_any = true;
-            if !bare {
-                self.outln(io, "");
-                self.outln(io, &format!(" Directory of {d}"));
-                self.outln(io, "");
+            if !opts.bare {
+                say(self, "");
+                say(self, &format!(" Directory of {d}"));
+                say(self, "");
             }
             let (mut files, mut bytes) = (0u64, 0u64);
             for e in &shown {
-                if bare {
-                    let line = if recursive { winpath::join(&d, &e.name) } else { e.name.clone() };
-                    self.outln(io, &line);
-                    continue;
-                }
-                let stamp = e.info.modified.map(|t| {
-                    let (h, ampm) = match t.hour {
-                        0 => (12, "AM"),
-                        1..=11 => (t.hour, "AM"),
-                        12 => (12, "PM"),
-                        h => (h - 12, "PM"),
-                    };
-                    format!("{:02}/{:02}/{:04}  {:02}:{:02} {ampm}", t.month, t.day, t.year, h, t.minute)
-                });
-                let stamp = stamp.unwrap_or_else(|| " ".repeat(20));
-                let size =
-                    if e.info.is_dir { "<DIR>         ".to_string() } else { format!("{:>14}", grouped(e.info.size)) };
-                self.outln(io, &format!("{stamp}    {size} {}", e.name));
-                if !e.info.is_dir {
+                if e.info.is_dir {
+                    total_dirs += 1;
+                } else {
                     files += 1;
                     bytes += e.info.size;
                 }
             }
-            if !bare {
-                self.outln(io, &format!("{:>16} File(s) {:>14} bytes", files, grouped(bytes)));
+            if opts.bare {
+                for e in &shown {
+                    let line = if opts.recursive { winpath::join(&d, &e.name) } else { e.name.clone() };
+                    say(self, &line);
+                }
+            } else if opts.wide {
+                let cells: Vec<String> = shown
+                    .iter()
+                    .map(|e| if e.info.is_dir { format!("[{}]", e.name) } else { e.name.clone() })
+                    .collect();
+                let width = cells.iter().map(|c| c.chars().count()).max().unwrap_or(0) + 2;
+                let per_row = (columns / width).max(1);
+                for row in cells.chunks(per_row) {
+                    let line: String = row.iter().map(|c| format!("{c:<width$}")).collect();
+                    say(self, &line);
+                }
+            } else {
+                for e in &shown {
+                    let stamp = e.info.modified.map(|t| {
+                        let (h, ampm) = match t.hour {
+                            0 => (12, "AM"),
+                            1..=11 => (t.hour, "AM"),
+                            12 => (12, "PM"),
+                            h => (h - 12, "PM"),
+                        };
+                        format!("{:02}/{:02}/{:04}  {:02}:{:02} {ampm}", t.month, t.day, t.year, h, t.minute)
+                    });
+                    let stamp = stamp.unwrap_or_else(|| " ".repeat(20));
+                    let size = if e.info.is_dir {
+                        "<DIR>         ".to_string()
+                    } else {
+                        format!("{:>14}", grouped(e.info.size))
+                    };
+                    say(self, &format!("{stamp}    {size} {}", e.name));
+                }
+            }
+            if !opts.bare {
+                say(self, &format!("{:>16} File(s) {:>14} bytes", files, grouped(bytes)));
             }
             total_files += files;
             total_bytes += bytes;
@@ -1051,10 +1099,15 @@ impl<H: Host> Interpreter<H> {
         if !found_any {
             return self.fail(io, "File Not Found");
         }
-        if !bare && recursive {
-            self.outln(io, "");
-            self.outln(io, "     Total Files Listed:");
-            self.outln(io, &format!("{:>16} File(s) {:>14} bytes", total_files, grouped(total_bytes)));
+        if !opts.bare {
+            if opts.recursive {
+                say(self, "");
+                say(self, "     Total Files Listed:");
+                say(self, &format!("{:>16} File(s) {:>14} bytes", total_files, grouped(total_bytes)));
+            }
+            if let Some(v) = &volume {
+                say(self, &format!("{:>16} Dir(s)  {:>14} bytes free", total_dirs, grouped(v.free)));
+            }
         }
         self.ok()
     }
@@ -1374,6 +1427,138 @@ impl AttributeFilter {
             };
             has == set
         })
+    }
+}
+
+/// DIR's switches, after DIRCMD's and the command line's are taken in that order.
+struct DirOptions {
+    bare: bool,
+    recursive: bool,
+    wide: bool,
+    pause: bool,
+    filter: AttributeFilter,
+    order: Option<DirOrder>,
+}
+
+impl DirOptions {
+    fn parse(flags: &[String]) -> Self {
+        let mut o = DirOptions {
+            bare: false,
+            recursive: false,
+            wide: false,
+            pause: false,
+            filter: AttributeFilter::from_switches(&[]),
+            order: None,
+        };
+        for f in flags {
+            let (off, name) = match f.strip_prefix('-') {
+                Some(n) => (true, n),
+                None => (false, f.as_str()),
+            };
+            match name.chars().next() {
+                Some('B') => o.bare = !off,
+                Some('S') => o.recursive = !off,
+                Some('W') => o.wide = !off,
+                Some('P') => o.pause = !off,
+                Some('A') if off => o.filter = AttributeFilter::from_switches(&[]),
+                Some('A') => o.filter = AttributeFilter::from_switches(std::slice::from_ref(f)),
+                Some('O') if off => o.order = None,
+                Some('O') => {
+                    // Each /O adds its keys after those already given (recorded: DIRCMD=/O-N
+                    // and `dir /ON` still sort by -N).
+                    let keys = DirOrder::parse(name[1..].trim_start_matches(':'));
+                    o.order = Some(match o.order.take() {
+                        Some(mut before) => {
+                            before.keys.extend(keys.keys);
+                            before
+                        }
+                        None => keys,
+                    });
+                }
+                _ => {}
+            }
+        }
+        o
+    }
+}
+
+/// DIR's `/O` sort order: keys compared left to right, each ascending or (`-`) descending.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct DirOrder {
+    keys: Vec<(char, bool)>,
+}
+
+impl DirOrder {
+    /// `N E S D G`, `-` reversing the next; `/O` alone is `/OGN`.
+    fn parse(spec: &str) -> Self {
+        let mut keys = Vec::new();
+        let mut descending = false;
+        for c in spec.chars() {
+            match c.to_ascii_uppercase() {
+                '-' => descending = true,
+                k @ ('N' | 'E' | 'S' | 'D' | 'G') => {
+                    keys.push((k, descending));
+                    descending = false;
+                }
+                _ => descending = false,
+            }
+        }
+        if keys.is_empty() {
+            keys = vec![('G', false), ('N', false)];
+        }
+        DirOrder { keys }
+    }
+
+    fn compare(&self, a: &crate::host::DirEntry, b: &crate::host::DirEntry) -> std::cmp::Ordering {
+        use std::cmp::Ordering;
+        for &(key, descending) in &self.keys {
+            let ord = match key {
+                'G' => b.info.is_dir.cmp(&a.info.is_dir),
+                'N' => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+                'E' => {
+                    let ext = |e: &crate::host::DirEntry| {
+                        if e.info.is_dir { String::new() } else { winpath::split_ext(&e.name).1.to_lowercase() }
+                    };
+                    ext(a).cmp(&ext(b))
+                }
+                'S' => a.info.size.cmp(&b.info.size),
+                'D' => {
+                    let at = |e: &crate::host::DirEntry| {
+                        e.info
+                            .modified
+                            .map(|t| (t.year, t.month, t.day, t.hour, t.minute, t.second, e.info.modified_nanos))
+                    };
+                    at(a).cmp(&at(b))
+                }
+                _ => Ordering::Equal,
+            };
+            let ord = if descending { ord.reverse() } else { ord };
+            if ord != Ordering::Equal {
+                return ord;
+            }
+        }
+        Ordering::Equal
+    }
+
+    /// Sorts as cmd.exe's C runtime does: a short list (up to eight entries) by repeatedly moving
+    /// the greatest remaining entry to the end, which decides the order of equal keys (recorded:
+    /// `/OE` lists `c.txt` before `b.txt`); a longer one stably.
+    fn sort(&self, entries: &mut [crate::host::DirEntry]) {
+        if entries.len() > 8 {
+            entries.sort_by(|a, b| self.compare(a, b));
+            return;
+        }
+        let mut hi = entries.len();
+        while hi > 1 {
+            let mut max = 0;
+            for p in 1..hi {
+                if self.compare(&entries[p], &entries[max]) == std::cmp::Ordering::Greater {
+                    max = p;
+                }
+            }
+            entries.swap(max, hi - 1);
+            hi -= 1;
+        }
     }
 }
 
