@@ -1661,3 +1661,14 @@ fn append_x_on_finds_programs_before_path() {
     i.run_line("HELLO");
     assert_eq!(host.stdout(), "hi from tools\nhi from sub\n");
 }
+
+#[test]
+fn mode_con_reports_the_code_page_chcp_selected() {
+    let host = given();
+    let mut i = interpreter(&host, Options::default());
+    i.run_line("chcp 850 >nul");
+    i.run_line("mode con | find \"Code page\"");
+    i.run_line("chcp 65001 >nul");
+    i.run_line("mode con | find \"Code page\"");
+    assert_eq!(host.stdout(), "    Code page:      850\n    Code page:      65001\n");
+}
