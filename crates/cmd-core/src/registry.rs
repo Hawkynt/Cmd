@@ -6,6 +6,9 @@
 /// Where `SETX` keeps the user's variables.
 pub const USER_ENVIRONMENT: &str = "HKCU\\Environment";
 
+/// Where file classes live (`HKCR` shows them): `HKLM\SOFTWARE\Classes`.
+const CLASSES: [&str; 2] = ["SOFTWARE", "Classes"];
+
 /// The top-level keys.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Hive {
@@ -218,19 +221,34 @@ impl Registry {
         &mut self.roots.iter_mut().find(|(h, _)| *h == hive).expect("every hive").1
     }
 
+    /// Where a key really lives: `HKCR` is a view of `HKLM\SOFTWARE\Classes`, where `ASSOC` and
+    /// `FTYPE` write as they do on Windows.
+    fn stored(path: &KeyPath) -> KeyPath {
+        match path.hive {
+            Hive::ClassesRoot => KeyPath {
+                hive: Hive::LocalMachine,
+                names: CLASSES.iter().map(|n| n.to_string()).chain(path.names.iter().cloned()).collect(),
+            },
+            _ => path.clone(),
+        }
+    }
+
     /// The key at `path`.
     pub fn key(&self, path: &KeyPath) -> Option<&Key> {
+        let path = Self::stored(path);
         path.names.iter().try_fold(self.root(path.hive), |k, n| k.sub(n))
     }
 
     /// The key at `path`, for changing it.
     pub fn key_mut(&mut self, path: &KeyPath) -> Option<&mut Key> {
+        let path = Self::stored(path);
         path.names.iter().try_fold(self.root_mut(path.hive), |k, n| k.sub_mut(n))
     }
 
     /// The key at `path`, created with its parents when missing; true in the second field when it
     /// was created.
     pub fn create_key(&mut self, path: &KeyPath) -> (&mut Key, bool) {
+        let path = &Self::stored(path);
         let mut created = false;
         let mut key = self.root_mut(path.hive);
         for name in &path.names {
@@ -246,6 +264,7 @@ impl Registry {
     /// Removes the key at `path` with everything below it; false when there was none. A hive
     /// cannot be removed.
     pub fn remove_key(&mut self, path: &KeyPath) -> bool {
+        let path = &Self::stored(path);
         let Some((last, parents)) = path.names.split_last() else { return false };
         let parent = KeyPath { hive: path.hive, names: parents.to_vec() };
         let Some(key) = self.key_mut(&parent) else { return false };

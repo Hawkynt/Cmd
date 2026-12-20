@@ -268,6 +268,14 @@ wins (Windows' `choice.exe` does not take `/T:c,nn`). `cmd`/`command` not on `PA
 interpreter (`COMSPEC`). A tool named by a path that does not exist (`C:\DOS\SMARTDRV.EXE` in an
 `AUTOEXEC.BAT`, `%SystemRoot%\System32\xcopy.exe`) is the applet of that file name.
 
+A program that cannot be started is reported as cmd.exe reports it, never with the host's error
+number, and ERRORLEVEL is the Windows error code: a file without execute permission *Access is
+denied.* (5, inferred from the codes below rather than recorded); a file that is no program of this
+machine *This version of path is not compatible with the version of Windows you're running. Check
+your computer's system information and then contact the software publisher.* (216, recorded); a
+program that has gone *'x' is not recognized as an internal or external command, / operable program
+or batch file.* (9009).
+
 ## 6. Commands
 
 **Usage help.** Every internal command and every applet answers `/?` as its first argument with
@@ -301,7 +309,7 @@ keeps MS-DOS's own behaviour (§7).
 | `PATH`, `TITLE`, `VER`, `VOL`, `CHCP`, `VERIFY`, `BREAK`, `CLS`, `COLOR`, `PAUSE` | ✅ | `VER` names the host's operating system in cmd's shape, `<system> [Version <version>]` (COMMAND: `<system> Version <version>`): `Arch Linux [Version 7.3.7-arch1]`, `macOS 15.1 [Version 24.1.0]`, on Windows its own `ver`. `COLOR` is accepted and ignored; `CHCP` reports 65001. |
 | `DATE`, `TIME` | ⚠️ | `/T` and display only; the clock is never set. US format. |
 | `START` | ✅ | `START ["title"] [/D path] [/B] [/WAIT] [other switches] target [args]` runs the program without waiting (`/WAIT` waits) in the folder `/D` names (`/Dpath` too; a missing one: *The current directory is invalid.*, ERRORLEVEL 9084 as recorded). `cmd`/`command` not on `PATH` is this interpreter, as in §5.4. A URL (a scheme of two or more letters), a folder, or a file with neither a `PATHEXT`/Windows program extension nor the host's executable permission is opened with the desktop's associated program instead (§8); a target that does not exist reports *The system cannot find the file x.* (ERRORLEVEL 1). Without `/B` the program asks for a window of its own titled with the title (default: the target); the switches `/MIN /MAX /LOW … /AFFINITY /NODE` are accepted and ignored. |
-| `ASSOC`, `FTYPE` | ⚠️ | List all, show one, set (`.ext=type`, `type=command`), delete (`.ext=`). Seeded with cmd's own types (`.bat=batfile`, `batfile="%1" %*`, …). ⚠️ There is no registry: changes last for the session and do not make a file runnable by name. An unknown extension reports *File association not found for extension .x* (ERRORLEVEL 1), an unknown type *File type 'x' not found or no open command associated with it.* (ERRORLEVEL 2). |
+| `ASSOC`, `FTYPE` | ✅ | List all, show one, set (`.ext=type`, `type=command`), delete (`.ext=`). Seeded with cmd's own types (`.bat=batfile`, `batfile="%1" %*`, …). Changes are kept in the registry (§8) where Windows keeps them, `HKLM\SOFTWARE\Classes\.ext` (default value, `REG_SZ`) and `HKLM\SOFTWARE\Classes\type\shell\open\command` (default value, `REG_EXPAND_SZ`), so they last and `REG QUERY HKCR\.ext` agrees; the registry overrides the seeded ones. A file whose extension is neither in `PATHEXT` nor a Windows program's, that is not executable on the host, and whose association has an open command runs that command: `%1`/`%L` become the file's full path, `%*` the arguments with their leading separator (`[%*]` gives `[ a b]`), `%2`…`%9` single arguments. An unknown extension reports *File association not found for extension .x* (ERRORLEVEL 1), an unknown type *File type 'x' not found or no open command associated with it.* (ERRORLEVEL 2). |
 | `MKLINK` | ✅ | Symbolic link to a file, `/D` to a directory, `/H` hard link, `/J` junction (a directory symlink on Unix). Reports *symbolic link created for l <<===>> t*, *Hardlink created for …*, *Junction created for …*. A relative target stays relative. An existing link name reports *Cannot create a file when that file already exists.*; a missing argument or unknown switch *The syntax of the command is incorrect.* Both set ERRORLEVEL 1. |
 | `LH`, `LOADHIGH` | ✅ | COMMAND only: runs the rest of the line; there is no upper memory to load into. `/L:` and `/S` are skipped. |
 | `DPATH` | ✅ | `PATH`'s twin for `%DPATH%`: shows it, sets it, clears it with `DPATH ;`. Nothing on Unix searches it. |
@@ -465,10 +473,11 @@ other dialect the name falls through to program lookup like any unknown command.
   command line (a `FOR` loop typed at the prompt stops). Under `cmd /c` and `cmd script.bat` a
   second Ctrl+C before the first was answered ends the interpreter at once (exit code 130), so a
   long-running built-in can always be stopped.
-- **Registry.** `REG` and `SETX` keep the registry as `.reg` text (*Windows Registry Editor Version
+- **Registry.** `REG`, `SETX`, `ASSOC` and `FTYPE` keep the registry as `.reg` text (*Windows Registry Editor Version
   5.00*) in `CMD_REGISTRY`, else `registry.reg` in `$XDG_CONFIG_HOME/cmd` (`~/.config/cmd`). A new
   session starts with the variables saved in `HKCU\Environment` that its environment lacks
-  (`%VAR%` in a `REG_EXPAND_SZ` resolved), as a new process on Windows gets them.
+  (`%VAR%` in a `REG_EXPAND_SZ` resolved), as a new process on Windows gets them. `HKCR` is a view of
+  `HKLM\SOFTWARE\Classes`, as on Windows for keys the user has not overridden.
 - **Console.** `MODE CON COLS= LINES=` asks the terminal to resize (`CSI 8 ; lines ; columns t`);
   `MODE CON` reports the terminal's size, 80 × 25 when there is none. `CLIP` writes to the file
   `CMD_CLIPBOARD` names when set, else uses `pbcopy` (macOS), `wl-copy` (Wayland), `xclip` or `xsel`

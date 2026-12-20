@@ -46,6 +46,10 @@ struct World {
     opened: Vec<(String, String)>,
     /// For each spawn: the folder it started in and the window it asked for.
     started: Vec<(String, Option<String>)>,
+    /// The saved registry, as `.reg` text.
+    registry: Option<String>,
+    /// Programs fail to start with this (`Other` as an OS error).
+    spawn_error: Option<io::ErrorKind>,
 }
 
 #[derive(Clone, Default)]
@@ -196,6 +200,11 @@ impl Host for FakeHost {
     }
     fn spawn(&mut self, request: SpawnRequest) -> io::Result<i32> {
         let mut w = self.0.borrow_mut();
+        match w.spawn_error {
+            Some(io::ErrorKind::Other) => return Err(io::Error::from_raw_os_error(8)),
+            Some(kind) => return Err(kind.into()),
+            None => {}
+        }
         w.started.push((request.cwd, request.window));
         w.spawned.push((request.program, request.args));
         Ok(3)
@@ -237,6 +246,13 @@ impl Host for FakeHost {
             .into_iter()
             .map(|letter| DriveInfo { letter, kind: DriveKind::Fixed, state: DriveState::Ready })
             .collect()
+    }
+    fn registry_load(&self) -> Option<String> {
+        self.0.borrow().registry.clone()
+    }
+    fn registry_save(&mut self, text: &str) -> io::Result<()> {
+        self.0.borrow_mut().registry = Some(text.to_string());
+        Ok(())
     }
     fn open_document(&mut self, target: &str, cwd: &str) -> io::Result<()> {
         self.0.borrow_mut().opened.push((target.to_string(), cwd.to_string()));
@@ -1066,4 +1082,57 @@ fn start_d_of_a_missing_folder_fails_as_cmd_does() {
 fn start_of_something_missing_says_so() {
     let host = started("start nosuch.exe");
     assert_eq!(host.stderr(), "The system cannot find the file nosuch.exe.\n");
+}
+
+// ------------------------------------------------------------------ ASSOC and FTYPE (spec §6)
+
+#[test]
+fn an_association_persists_across_sessions_in_the_registry() {
+    let host = given();
+    let mut first = interpreter(&host, Options::default());
+    first.run_line("assoc .zzz=zfile");
+    first.run_line("ftype zfile=cmd /c echo opened %1");
+    let reg = host.0.borrow().registry.clone().unwrap();
+    assert!(reg.contains("[HKEY_LOCAL_MACHINE\\SOFTWARE\\Classes\\.zzz]"), "{reg}");
+    assert!(reg.contains("[HKEY_LOCAL_MACHINE\\SOFTWARE\\Classes\\zfile\\shell\\open\\command]"), "{reg}");
+    host.0.borrow_mut().stdout.clear();
+    let mut second = interpreter(&host, Options::default());
+    second.run_line("assoc .zzz");
+    second.run_line("ftype zfile");
+    assert_eq!(host.stdout(), ".zzz=zfile\nzfile=cmd /c echo opened %1\n");
+    second.run_line("assoc .zzz=");
+    assert_eq!(interpreter(&host, Options::default()).run_line("assoc .zzz"), 1);
+}
+
+#[test]
+fn a_file_runs_by_its_association() {
+    let host = given();
+    host.file("C:\\work\\t.zzz", "x");
+    host.file("C:\\tools\\viewer.exe", "");
+    let mut i = interpreter(&host, Options::default());
+    i.run_line("assoc .zzz=zfile");
+    i.run_line("ftype zfile=viewer \"%1\" [%*] %2");
+    i.run_line("t.zzz a b");
+    let w = host.0.borrow();
+    assert_eq!(w.spawned.last().unwrap().0, "C:\\tools\\viewer.exe");
+    assert_eq!(w.spawned.last().unwrap().1, vec!["C:\\work\\t.zzz", "[", "a", "b]", "a"]);
+}
+
+#[test]
+fn spawn_failures_speak_cmd_exe() {
+    for (kind, message, code) in [
+        (io::ErrorKind::PermissionDenied, "Access is denied.\n".to_string(), 5),
+        (
+            io::ErrorKind::Other,
+            "This version of C:\\tools\\bad.exe is not compatible with the version of Windows you're running. Check your computer's system information and then contact the software publisher.\n".to_string(),
+            216,
+        ),
+    ] {
+        let host = given();
+        host.file("C:\\tools\\bad.exe", "");
+        host.0.borrow_mut().spawn_error = Some(kind);
+        let mut i = interpreter(&host, Options::default());
+        assert_eq!(i.run_line("bad.exe"), code);
+        assert_eq!(host.stderr(), message);
+    }
 }

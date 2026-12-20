@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::io::{BufRead, Cursor, Read, Write};
 use std::rc::Rc;
 
-use crate::argv::{split_batch_args, split_program_args_quoted};
+use crate::argv::{split_batch_args, split_program_args, split_program_args_quoted};
 use crate::ast::*;
 use crate::env::Environment;
 use crate::expand::{self, Expander};
@@ -1239,6 +1239,17 @@ impl<H: Host> Interpreter<H> {
             }
             return Flow::Chain { script, arg0: name.to_string(), args: rest.to_string() };
         }
+        // A document runs through the open command of its association (spec §6, ASSOC/FTYPE).
+        if !self.runnable_ext(&ext)
+            && !self.host.metadata(&path).is_some_and(|m| m.executable)
+            && let Some(command) = self.open_command(&ext)
+        {
+            let line = open_command_line(&command, &path, rest);
+            let ext_on = self.extensions;
+            let (program, args) = crate::parse::split_command(&line, |n| crate::builtins::is_builtin(n, ext_on));
+            let (program, args) = (strip_quotes(program).into_owned(), args.to_string());
+            return self.run_command(&program, &args, io, via_call);
+        }
         self.spawn(&path, rest, io, true)
     }
 
@@ -1288,11 +1299,7 @@ impl<H: Host> Interpreter<H> {
                     self.errorlevel = 0;
                     self.last_code = 0;
                 }
-                Err(e) => {
-                    self.errln(io, &format!("{}: {e}", winpath::file_name(path)));
-                    self.errorlevel = 9009;
-                    self.last_code = 9009;
-                }
+                Err(e) => self.spawn_failed(path, &e, io),
             }
             return Flow::Next;
         }
@@ -1301,13 +1308,44 @@ impl<H: Host> Interpreter<H> {
                 self.errorlevel = code;
                 self.last_code = code;
             }
-            Err(e) => {
-                self.errln(io, &format!("{}: {e}", winpath::file_name(path)));
-                self.errorlevel = 9009;
-                self.last_code = 9009;
-            }
+            Err(e) => self.spawn_failed(path, &e, io),
         }
         Flow::Next
+    }
+
+    /// Reports a program that could not be started in cmd.exe's words, never with the host's
+    /// error number (spec §5.4).
+    fn spawn_failed(&mut self, path: &str, e: &std::io::Error, io: &Io) {
+        let name = winpath::file_name(path).to_string();
+        // cmd.exe's ERRORLEVEL after a failed start is the Windows error code.
+        let code = match e.kind() {
+            std::io::ErrorKind::PermissionDenied => {
+                self.errln(io, "Access is denied.");
+                5
+            }
+            std::io::ErrorKind::NotFound => {
+                self.errln(io, &format!("'{name}' is not recognized as an internal or external command,"));
+                self.errln(io, "operable program or batch file.");
+                9009
+            }
+            // A message of our own (a Windows program with no CMD_EXE_RUNNER) says what to do.
+            _ if e.raw_os_error().is_none() => {
+                self.errln(io, &format!("{name}: {e}"));
+                9009
+            }
+            // Not a program this machine runs: Windows' ERROR_EXE_MACHINE_TYPE_MISMATCH.
+            _ => {
+                self.errln(
+                    io,
+                    &format!(
+                        "This version of {path} is not compatible with the version of Windows you're running. Check your computer's system information and then contact the software publisher."
+                    ),
+                );
+                216
+            }
+        };
+        self.errorlevel = code;
+        self.last_code = code;
     }
 
     /// Finds a program: the current directory, then each PATH entry; PATHEXT extensions first,
@@ -1942,6 +1980,39 @@ fn read_one_line(reader: &mut dyn BufRead) -> Option<String> {
 /// The identity of a shared file, to tell which pipe broke.
 fn sink_id(f: &SharedFile) -> usize {
     Rc::as_ptr(f) as *const () as usize
+}
+
+/// An association's open command for a file: `%1` and `%L` become the file's full path, `%*` the
+/// arguments, `%2`…`%9` single arguments.
+fn open_command_line(command: &str, path: &str, rest: &str) -> String {
+    let args = split_program_args(rest);
+    let mut out = String::new();
+    let mut chars = command.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '%' {
+            out.push(c);
+            continue;
+        }
+        match chars.peek().copied() {
+            Some('1' | 'l' | 'L') => {
+                chars.next();
+                out.push_str(path);
+            }
+            Some('*') => {
+                // cmd.exe keeps the arguments' leading separator: `[%*]` gives `[ a b]`.
+                chars.next();
+                out.push_str(rest);
+            }
+            Some(d @ '2'..='9') => {
+                chars.next();
+                if let Some(a) = args.get(d as usize - '2' as usize) {
+                    out.push_str(a);
+                }
+            }
+            _ => out.push('%'),
+        }
+    }
+    out
 }
 
 #[cfg(test)]

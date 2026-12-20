@@ -6,6 +6,7 @@ use crate::expand;
 use crate::host::{Host, LinkKind};
 use crate::interp::{Dialect, Flow, Interpreter, Io, parse_int, strip_quotes};
 use crate::parse::is_delim;
+use crate::registry::{Data, KeyPath, Registry};
 use crate::winpath;
 
 /// Whether a path names the NUL device, which reads as an empty file.
@@ -1025,9 +1026,9 @@ impl<H: Host> Interpreter<H> {
     /// tables live in the session; there is no registry behind them.
     fn cmd_assoc(&mut self, rest: &str, io: &Io, file_types: bool) -> Flow {
         let r = rest.trim_matches(|c: char| c == ' ' || c == '\t');
-        let table = if file_types { &self.file_types } else { &self.associations };
         if r.is_empty() {
-            let lines: Vec<String> = table.values().map(|(k, v)| format!("{k}={v}")).collect();
+            let lines: Vec<String> =
+                self.class_table(file_types).into_values().map(|(k, v)| format!("{k}={v}")).collect();
             for l in lines {
                 self.outln(io, &l);
             }
@@ -1038,18 +1039,21 @@ impl<H: Host> Interpreter<H> {
             None => (r, None),
         };
         let lower = key.to_lowercase();
-        let table = if file_types { &mut self.file_types } else { &mut self.associations };
         match value {
             Some("") => {
+                self.store_class(file_types, key, None);
+                let table = if file_types { &mut self.file_types } else { &mut self.associations };
                 table.remove(&lower);
                 self.ok()
             }
             Some(v) => {
+                self.store_class(file_types, key, Some(v));
+                let table = if file_types { &mut self.file_types } else { &mut self.associations };
                 table.insert(lower, (key.to_string(), v.to_string()));
                 self.outln(io, &format!("{key}={v}"));
                 self.ok()
             }
-            None => match table.get(&lower).cloned() {
+            None => match self.class_table(file_types).get(&lower).cloned() {
                 Some((k, v)) => {
                     self.outln(io, &format!("{k}={v}"));
                     self.ok()
@@ -1063,6 +1067,59 @@ impl<H: Host> Interpreter<H> {
                 None => self.fail(io, &format!("File association not found for extension {key}")),
             },
         }
+    }
+
+    /// The associations (`.ext` → file type) or file types (type → open command): the built-in
+    /// ones of this session, overridden by those the registry holds (spec §8).
+    fn class_table(&self, file_types: bool) -> std::collections::BTreeMap<String, (String, String)> {
+        let mut table = if file_types { self.file_types.clone() } else { self.associations.clone() };
+        let registry = self.host.registry_load().map(|t| Registry::from_reg(&t)).unwrap_or_default();
+        let Some(classes) = KeyPath::parse("HKCR").and_then(|p| registry.key(&p).cloned()) else { return table };
+        for class in &classes.subkeys {
+            let value = if file_types {
+                let open = ["shell", "open", "command"]
+                    .iter()
+                    .try_fold(class, |k, n| k.subkeys.iter().find(|s| s.name.eq_ignore_ascii_case(n)));
+                open.and_then(|k| k.value("")).filter(|_| !class.name.starts_with('.'))
+            } else {
+                class.value("").filter(|_| class.name.starts_with('.'))
+            };
+            if let Some(Data::Sz(v) | Data::ExpandSz(v)) = value {
+                table.insert(class.name.to_lowercase(), (class.name.clone(), v.clone()));
+            }
+        }
+        table
+    }
+
+    /// Writes an association (`HKCR\.ext`, default value) or a file type's open command
+    /// (`HKCR\type\shell\open\command`, default value) into the registry; `None` removes it.
+    fn store_class(&mut self, file_types: bool, key: &str, value: Option<&str>) {
+        let mut registry = self.host.registry_load().map(|t| Registry::from_reg(&t)).unwrap_or_default();
+        let path = if file_types { format!("HKCR\\{key}\\shell\\open\\command") } else { format!("HKCR\\{key}") };
+        let Some(path) = KeyPath::parse(&path) else { return };
+        match value {
+            Some(v) => {
+                let data = if file_types { Data::ExpandSz(v.to_string()) } else { Data::Sz(v.to_string()) };
+                registry.create_key(&path).0.set_value("", data);
+            }
+            None if file_types => {
+                if let Some(k) = registry.key_mut(&path) {
+                    k.remove_value("");
+                }
+            }
+            None => {
+                registry.remove_key(&path);
+            }
+        }
+        let _ = self.host.registry_save(&registry.to_reg());
+    }
+
+    /// The command that opens a file of this extension, if its association has one.
+    pub(crate) fn open_command(&self, ext: &str) -> Option<String> {
+        let ext = ext.to_lowercase();
+        let (_, file_type) = self.class_table(false).get(&ext)?.clone();
+        let (_, command) = self.class_table(true).get(&file_type.to_lowercase())?.clone();
+        Some(command)
     }
 
     /// `MKLINK [[/D] | [/H] | [/J]] link target`
@@ -1185,7 +1242,7 @@ impl<H: Host> Interpreter<H> {
     }
 
     /// Whether an extension names a program by itself: one of PATHEXT's, or a Windows program.
-    fn runnable_ext(&self, ext: &str) -> bool {
+    pub(crate) fn runnable_ext(&self, ext: &str) -> bool {
         let pathext = self.env.get("PATHEXT").unwrap_or(".COM;.EXE;.BAT;.CMD").to_ascii_lowercase();
         !ext.is_empty() && (pathext.split(';').any(|e| e == ext) || [".exe", ".com", ".bat", ".cmd"].contains(&ext))
     }
