@@ -255,6 +255,10 @@ Keywords are matched case-insensitively and only as whole words. The tree types 
   frame still applies on top (recorded from cmd.exe, corpus case `call-redirect`). COMMAND.COM
   keeps the caller's streams instead: the redirection on a `CALL` or on a line naming a batch file
   only creates the file (recorded from MS-DOS 6.22, corpus-command case `call`).
+- A batch file named without `CALL` from a called frame returns to that frame's caller when it
+  ends. Named on a redirected line, it runs against that redirection, and when it ends all batch
+  processing ends: no caller resumes (recorded from cmd.exe, corpus case `call-chain`; Wine returns
+  to the caller). COMMAND.COM returns to the caller either way.
 - `CALL command` percent-expands its text a second time (`call echo %%x%%`), starts from
   ERRORLEVEL 0, and runs the command. `(call )` sets ERRORLEVEL 0, `(call)` sets 1.
 - The FOR variables active at a `CALL` stay defined in the called frame, but only inside a FOR

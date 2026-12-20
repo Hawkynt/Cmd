@@ -147,6 +147,24 @@ impl Io {
     pub fn console() -> Self {
         Self { stdin: Source::Console, stdout: Sink::Console, stderr: Sink::ConsoleErr, background: None }
     }
+
+    /// Whether `other` reads and writes the same streams: a redirection makes new ones.
+    fn same_streams(&self, other: &Io) -> bool {
+        let sink = |a: &Sink, b: &Sink| match (a, b) {
+            (Sink::Console, Sink::Console) | (Sink::ConsoleErr, Sink::ConsoleErr) | (Sink::Null, Sink::Null) => true,
+            (Sink::File(x), Sink::File(y)) => Rc::ptr_eq(x, y),
+            (Sink::Buffer(x), Sink::Buffer(y)) => Rc::ptr_eq(x, y),
+            _ => false,
+        };
+        let source = match (&self.stdin, &other.stdin) {
+            (Source::Console, Source::Console) | (Source::Null, Source::Null) => true,
+            (Source::File(x), Source::File(y)) => x == y,
+            (Source::Bytes(x), Source::Bytes(y)) => Rc::ptr_eq(x, y),
+            (Source::Stream(x), Source::Stream(y)) => Rc::ptr_eq(x, y),
+            _ => false,
+        };
+        source && sink(&self.stdout, &other.stdout) && sink(&self.stderr, &other.stderr)
+    }
 }
 
 /// What a command asks of the code running it.
@@ -184,6 +202,9 @@ struct Frame {
     /// The streams the frame's lines run against: those the CALL (or the line running the batch
     /// file) was given, so `call x.bat >log` redirects all that x.bat prints (spec §5.1).
     io: Io,
+    /// The frame's batch file was named without CALL on a redirected line: when it ends, all batch
+    /// processing ends (recorded from cmd.exe).
+    ends_batch: bool,
 }
 
 #[derive(Clone)]
@@ -454,6 +475,7 @@ impl<H: Host> Interpreter<H> {
             for_base: self.for_vars.len(),
             arg0_is_script: !is_label,
             io: io.clone(),
+            ends_batch: false,
         });
         let for_base = self.for_vars.len();
         let flow = self.run_frame();
@@ -484,9 +506,15 @@ impl<H: Host> Interpreter<H> {
         }
     }
 
+    /// How a frame that reached its end leaves: back to its caller, or, chained from a redirected
+    /// line, out of all batch processing.
+    fn frame_end(&self) -> Flow {
+        if self.frames.last().is_some_and(|f| f.ends_batch) { Flow::Abort } else { Flow::Next }
+    }
+
     fn run_frame(&mut self) -> Flow {
         loop {
-            let Some(read) = self.read_logical() else { return Flow::Next };
+            let Some(read) = self.read_logical() else { return self.frame_end() };
             let (line, _text) = match read {
                 Ok(x) => x,
                 // COMMAND.COM reports the line and goes on with the next one (recorded from MS-DOS 6.22).
@@ -533,7 +561,7 @@ impl<H: Host> Interpreter<H> {
                         }
                     }
                 }
-                Flow::Return => return Flow::Next,
+                Flow::Return => return self.frame_end(),
                 f @ (Flow::Exit(_) | Flow::Abort) => return f,
                 Flow::Chain { script, arg0, args, io } => {
                     while self.locals.len() > self.frames.last().expect("frame").locals_base {
@@ -548,7 +576,9 @@ impl<H: Host> Interpreter<H> {
                     frame.all_args = args.trim_start_matches(is_delim).to_string();
                     frame.arg0_is_script = true;
                     if self.dialect == Dialect::Cmd {
-                        self.frames.last_mut().expect("frame").io = io;
+                        let frame = self.frames.last_mut().expect("frame");
+                        frame.ends_batch |= !io.same_streams(&frame.io);
+                        frame.io = io;
                     }
                 }
             }
