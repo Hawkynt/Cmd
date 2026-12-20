@@ -8,6 +8,7 @@ use std::rc::Rc;
 
 use crate::argv::{split_batch_args, split_program_args};
 use crate::ast::*;
+use crate::codepage::CodePage;
 use crate::env::Environment;
 use crate::expand::{self, Expander};
 use crate::host::*;
@@ -50,6 +51,8 @@ pub struct Script {
     pub path: String,
     pub lines: Vec<String>,
     labels: Vec<(usize, String)>,
+    /// The file as read, so that `CHCP` can decode it again in another code page.
+    bytes: Option<Rc<[u8]>>,
 }
 
 impl Script {
@@ -73,7 +76,14 @@ impl Script {
                 Some((i, label_name(name)))
             })
             .collect();
-        Self { path: path.to_string(), lines, labels }
+        Self { path: path.to_string(), lines, labels, bytes: None }
+    }
+
+    /// Builds a script from a file's bytes, decoding each line that is not UTF-8 in `page` (spec
+    /// §3, phase 0).
+    pub fn from_bytes(path: &str, bytes: Rc<[u8]>, page: CodePage) -> Self {
+        let text = crate::codepage::decode(&bytes, page);
+        Self { bytes: Some(bytes), ..Self::from_text(path, &text) }
     }
 
     /// The line of label `name`, searching from `from` to the end and then from the top.
@@ -210,6 +220,10 @@ pub struct Interpreter<H: Host> {
     broken_pipe: Option<usize>,
     /// What the resident programs (`SHARE`, `APPEND`, `DOSKEY`, …) and `MODE` were told.
     pub(crate) residents: crate::applets::Residents,
+    /// The OEM code page `CHCP` selected; `None` while it reports 65001 (spec §3, phase 0).
+    pub(crate) code_page: Option<CodePage>,
+    /// The OEM code page when `CHCP` selected none: `CMD_CODEPAGE`, else 437.
+    default_code_page: CodePage,
 }
 
 impl<H: Host> Interpreter<H> {
@@ -243,7 +257,14 @@ impl<H: Host> Interpreter<H> {
             file_types: BTreeMap::new(),
             broken_pipe: None,
             residents: Default::default(),
+            code_page: None,
+            default_code_page: CodePage::Cp437,
         };
+        if let Some(page) =
+            me.env.get("CMD_CODEPAGE").and_then(|n| n.trim().parse().ok()).and_then(CodePage::from_number)
+        {
+            me.default_code_page = page;
+        }
         crate::builtins::seed_associations(&mut me);
         if me.env.get("PROMPT").is_none() {
             me.env.set("PROMPT", "$P$G");
@@ -353,7 +374,40 @@ impl<H: Host> Interpreter<H> {
     pub(crate) fn load_script(&mut self, full: &str) -> Option<Rc<Script>> {
         let bytes = self.host.read_file(full).ok()?;
         let path = self.host.canonicalize(full).unwrap_or_else(|| full.to_string());
-        Some(Rc::new(Script::from_text(&path, &decode(&bytes))))
+        Some(Rc::new(Script::from_bytes(&path, bytes.into(), self.oem_code_page())))
+    }
+
+    /// Selects the OEM code page (`CHCP`; `None` for 65001) and decodes the running batch files
+    /// again in it, as cmd.exe reads each line only when it gets to it.
+    pub(crate) fn set_code_page(&mut self, page: Option<CodePage>) {
+        self.code_page = page;
+        let page = self.oem_code_page();
+        for frame in &mut self.frames {
+            if let Some(bytes) = &frame.script.bytes {
+                frame.script = Rc::new(Script::from_bytes(&frame.script.path, bytes.clone(), page));
+            }
+        }
+    }
+
+    /// The bytes `text` is written as to `sink`: a file or pipe gets the code page `CHCP` selected,
+    /// everything else UTF-8 (spec §3, phase 0).
+    fn text_bytes<'a>(&self, sink: &Sink, text: &'a str) -> std::borrow::Cow<'a, [u8]> {
+        match (sink, self.code_page) {
+            (Sink::File(_), Some(page)) if !text.is_ascii() => crate::codepage::encode(text, page).into(),
+            _ => text.as_bytes().into(),
+        }
+    }
+
+    /// The OEM code page a line that is not UTF-8 is read in: the one `CHCP` selected, else
+    /// `CMD_CODEPAGE`, else 437 (spec §3, phase 0).
+    pub(crate) fn oem_code_page(&self) -> CodePage {
+        self.code_page.unwrap_or(self.default_code_page)
+    }
+
+    /// Decodes a file read as text (a batch file, `CONFIG.SYS`, a FOR /F file): each line UTF-8
+    /// when it is valid UTF-8, else in the OEM code page.
+    pub(crate) fn decode_file(&self, bytes: &[u8]) -> String {
+        crate::codepage::decode(bytes, self.oem_code_page())
     }
 
     pub(crate) fn in_batch(&self) -> bool {
@@ -1181,7 +1235,7 @@ impl<H: Host> Interpreter<H> {
             for file in split_batch_args(set) {
                 let path = self.abs(&strip_quotes(&file));
                 match self.host.read_file(&path) {
-                    Ok(bytes) => text.push_str(&decode(&bytes)),
+                    Ok(bytes) => text.push_str(&self.decode_file(&bytes)),
                     Err(_) => {
                         self.errln(io, &format!("The system cannot find the file {}.", strip_quotes(&file)));
                         self.errorlevel = 1;
@@ -1530,17 +1584,22 @@ impl<H: Host> Interpreter<H> {
     }
 
     pub(crate) fn out(&mut self, io: &Io, text: &str) {
-        self.write(&io.stdout, text.as_bytes());
+        let bytes = self.text_bytes(&io.stdout, text);
+        self.write(&io.stdout, &bytes);
     }
 
     pub(crate) fn outln(&mut self, io: &Io, text: &str) {
         let nl = self.host.newline();
-        self.write(&io.stdout, format!("{text}{nl}").as_bytes());
+        let line = format!("{text}{nl}");
+        let bytes = self.text_bytes(&io.stdout, &line);
+        self.write(&io.stdout, &bytes);
     }
 
     pub(crate) fn errln(&mut self, io: &Io, text: &str) {
         let nl = self.host.newline();
-        self.write(&io.stderr, format!("{text}{nl}").as_bytes());
+        let line = format!("{text}{nl}");
+        let bytes = self.text_bytes(&io.stderr, &line);
+        self.write(&io.stderr, &bytes);
     }
 
     fn errln_console(&mut self, text: &str) {

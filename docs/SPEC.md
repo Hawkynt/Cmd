@@ -45,6 +45,7 @@ changes beyond that is taken from COMMAND.COM's own source (MS-DOS 4.0, MIT, see
 | **frame** | One running batch context: script, position, parameters, SETLOCAL base. `CALL` pushes one. |
 | **parameter** | `%0`–`%9`, `%*`; shifted by `SHIFT`. |
 | **FOR variable** | `%%X` in a batch file, `%X` on the command line; one letter, case-sensitive. |
+| **OEM code page** | The single-byte page (437 or 850) a line that is not UTF-8 is read in and text for files and pipes is written in (§3 phase 0). |
 | **inherited FOR variable** | A FOR variable of a calling frame, visible inside the FOR bodies of the called frame (§5.1). |
 | **ERRORLEVEL** | The status variable commands set; `IF ERRORLEVEL n` means "≥ n". |
 | **success code** | The status `&&` and `||` look at. For programs it equals their exit code; built-ins report it separately and often leave ERRORLEVEL alone. |
@@ -66,8 +67,20 @@ the way they do, so it is reproduced exactly.
 - Line endings are CRLF or LF; a trailing CR is removed. A UTF-8 BOM is skipped.
 - A first line starting with `#!` is blanked (not removed, so line numbers stay), so a batch file
   may carry a shebang: `#!/usr/bin/env cmd`.
-- ⚠️ Bytes that are not valid UTF-8 are read one byte per character (Latin-1). The OEM code pages
-  (437, 850) are `!` open.
+- A line that is not valid UTF-8 is decoded with the **OEM code page**: the page `CHCP` selected
+  when that is 437 or 850, else `CMD_CODEPAGE` when set to one of them, else **437**. The
+  interpreter's other defaults are US ones (the date format, `MODE CON` reporting 437) and 437 is
+  COMMAND.COM's own default; a Western European user sets `CMD_CODEPAGE=850` or runs `chcp 850`. A
+  valid UTF-8 line is always read as UTF-8. Bytes below 0x80 are ASCII on every page. cmd.exe reads
+  each line only when it gets to it, so `CHCP` decodes the running batch files again from the next
+  line on. cmd.exe under 65001 turns such bytes into U+FFFD; this reads them as 437 instead, so a
+  DOS batch file still works on a UTF-8 terminal.
+- `CHCP` (cmd) reports *Active code page: n*, 65001 until a page is chosen; `CHCP 437` and
+  `CHCP 850` select an OEM code page, `CHCP 65001` goes back to UTF-8, any other number is an
+  *Invalid code page* (ERRORLEVEL 1). While 437 or 850 is selected, text written to a file or a pipe
+  is encoded in it (a character the page lacks becomes `?`), so a batch file stored in that page
+  writes back the bytes it was read from; the console always gets Unicode. Recorded from cmd.exe
+  (tests/corpus/codepage-850). COMMAND keeps reporting 65001 and writes UTF-8.
 
 ### Phase 1 — percent expansion ✅
 
@@ -558,6 +571,8 @@ Following the sourcing ladder of `AGENTS.md`:
    tools included (`MODE`, `REPLACE`, `DOSKEY`, `KEYB`, `SMARTDRV`, …); `MSCDEX`'s success texts come
    from the message table in its `MSCDEX.EXE` 2.23, as no CD-ROM driver could be loaded there.
    Howard Hinnant's `days_from_civil` (public domain) counts days for `FORFILES /D`.
+   **The Unicode Consortium's mapping files** `MAPPINGS/VENDORS/MICSFT/PC/CP437.TXT` and
+   `CP850.TXT` give the OEM code page tables of phase 0 (§3), copied exactly.
    **Windows' own cmd.exe** is the ground truth: CI runs the whole corpus under it on
    `windows-latest` and keeps what it printed (§9).
 2. ReactOS and FreeDOS command interpreters (GPL): not consulted.

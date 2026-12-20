@@ -154,7 +154,8 @@ fn corpus_agrees_with_wine_cmd() {
             Some((String::from_utf8_lossy(&output.stdout).into_owned(), output.status.code().unwrap_or(-1)))
         },
         |case| {
-            let source = fs::read_to_string(corpus_dir().join(case)).unwrap_or_default();
+            // A case may be stored in an OEM code page, so it is not necessarily UTF-8.
+            let source = String::from_utf8_lossy(&fs::read(corpus_dir().join(case)).unwrap_or_default()).into_owned();
             source.contains(":: wine-differs:") || wine_min(&source) > major
         },
     );
