@@ -44,7 +44,7 @@ setx X /f cfg.txt /x 2>&1
 echo el=%errorlevel%
 echo --- computers and words
 setx ZXloc 1 /s localhost
-setx ZXloc 2 /s %COMPUTERNAME% /u x /p y 2>&1
+setx ZXloc 2 /s "%COMPUTERNAME%" /u x /p y 2>&1
 setx ZXloc 1 /u x 2>&1
 setx A B C 2>&1
 setx ZXpct ^%%CMD_NONE^%%x
