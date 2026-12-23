@@ -25,6 +25,7 @@ mod sys;
 mod taskkill;
 mod tasklist;
 mod tree;
+mod where_files;
 mod xcopy;
 
 pub use console::expand_macro;
@@ -33,7 +34,6 @@ pub use resident::Residents;
 use crate::argv::split_program_args;
 use crate::host::Host;
 use crate::interp::{Dialect, Flow, Interpreter, Io};
-use crate::winpath;
 
 /// An applet entry point.
 pub type Applet<H> = fn(&mut Interpreter<H>, &str, &Io) -> Flow;
@@ -77,7 +77,7 @@ pub fn lookup<H: Host>(name: &str, dialect: Dialect) -> Option<Applet<H>> {
         },
         Dialect::Cmd => match stem {
             "findstr" => Some(findstr),
-            "where" => Some(where_),
+            "where" => Some(where_files::where_files),
             "timeout" => Some(timeout),
             "robocopy" => Some(robocopy::robocopy),
             "tasklist" => Some(tasklist::tasklist),
@@ -638,35 +638,6 @@ fn read_number<H: Host>(me: &mut Interpreter<H>, io: &Io) -> usize {
             _ => {}
         }
     }
-}
-
-/// `WHERE name...`: every match on the current directory and PATH.
-fn where_<H: Host>(me: &mut Interpreter<H>, rest: &str, io: &Io) -> Flow {
-    let names: Vec<String> = split_program_args(rest).into_iter().filter(|a| !a.starts_with('/')).collect();
-    let pathext = me.env.get("PATHEXT").unwrap_or(".COM;.EXE;.BAT;.CMD").to_string();
-    let mut dirs = vec![me.cwd().to_string()];
-    dirs.extend(me.env.get("PATH").unwrap_or("").split(';').filter(|d| !d.is_empty()).map(|d| me.abs(d)));
-    let mut found = false;
-    for name in names {
-        for d in &dirs {
-            let mut candidates: Vec<String> = me.matching(d, &name, Some(false));
-            if !winpath::has_wildcard(&name) && winpath::split_ext(&name).1.is_empty() {
-                for e in pathext.split(';').filter(|e| !e.is_empty()) {
-                    candidates.extend(me.matching(d, &format!("{name}{e}"), Some(false)));
-                }
-            }
-            candidates.dedup();
-            for c in candidates {
-                found = true;
-                let p = winpath::join(d, &c);
-                me.outln(io, &p);
-            }
-        }
-    }
-    if !found {
-        me.errln(io, "INFO: Could not find files for the given pattern(s).");
-    }
-    done(me, if found { 0 } else { 1 })
 }
 
 /// `TIMEOUT [/T] seconds [/NOBREAK]` (spec §6): counts down once per second, rewriting the number in
