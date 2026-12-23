@@ -21,6 +21,7 @@ mod reg;
 mod replace;
 mod resident;
 mod robocopy;
+mod sort;
 mod sys;
 mod taskkill;
 mod tasklist;
@@ -44,7 +45,7 @@ pub fn lookup<H: Host>(name: &str, dialect: Dialect) -> Option<Applet<H>> {
     let stem = lower.strip_suffix(".exe").or_else(|| lower.strip_suffix(".com")).unwrap_or(&lower);
     let both: Option<Applet<H>> = match stem {
         "find" => Some(find),
-        "sort" => Some(sort),
+        "sort" => Some(sort::sort),
         "more" => Some(more),
         "choice" => Some(choice::choice),
         "xcopy" => Some(xcopy::xcopy),
@@ -272,34 +273,6 @@ fn find<H: Host>(me: &mut Interpreter<H>, rest: &str, io: &Io) -> Flow {
         }
     }
     done(me, if any { 0 } else { 1 })
-}
-
-/// `SORT [/R] [file]`: case-insensitive.
-fn sort<H: Host>(me: &mut Interpreter<H>, rest: &str, io: &Io) -> Flow {
-    let args = split_program_args(rest);
-    let reverse = args.iter().any(|a| a.eq_ignore_ascii_case("/r"));
-    let files: Vec<String> = args.into_iter().filter(|a| !a.starts_with('/')).collect();
-    let sources = match inputs(me, &files, io) {
-        Ok(s) => s,
-        Err(_) => {
-            me.errln(io, "The system cannot find the file specified.");
-            return done(me, 1);
-        }
-    };
-    let mut all: Vec<String> = Vec::new();
-    for mut input in sources {
-        while let Some(line) = input.next(me, io) {
-            all.push(line);
-        }
-    }
-    all.sort_by_key(|l| l.to_lowercase());
-    if reverse {
-        all.reverse();
-    }
-    for l in all {
-        me.outln(io, &l);
-    }
-    done(me, 0)
 }
 
 /// `MORE [files]`: passes the text through (no paging when not interactive). MS-DOS 6.22's MORE

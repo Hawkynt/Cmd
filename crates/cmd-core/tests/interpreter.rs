@@ -941,6 +941,30 @@ fn xcopy_asks_before_overwriting() {
     assert_eq!(host.0.borrow().files["C:\\WORK\\OUT\\A.TXT"].1.as_deref(), Some(&b"new"[..]));
 }
 
+// XCOPY's answer A overwrites the files left too; the input ending at a question ends with 2.
+#[test]
+fn xcopy_overwrites_the_rest_after_all() {
+    let host = given();
+    host.dir("C:\\work\\src").file("C:\\work\\src\\a.txt", "new a").file("C:\\work\\src\\b.txt", "new b");
+    host.dir("C:\\work\\out").file("C:\\work\\out\\a.txt", "old").file("C:\\work\\out\\b.txt", "old");
+    let mut cmd = interpreter(&host, Options::default());
+    cmd.run_line("xcopy src out <nul");
+    assert_eq!(host.stdout(), "Overwrite C:\\work\\out\\a.txt (Yes/No/All)? ");
+    host.0.borrow_mut().stdout.clear();
+    cmd.run_line("echo a| xcopy src out");
+    assert_eq!(
+        host.stdout(),
+        "Overwrite C:\\work\\out\\a.txt (Yes/No/All)? a\nsrc\\a.txt\nsrc\\b.txt\n2 File(s) copied\n"
+    );
+    host.0.borrow_mut().stdout.clear();
+    cmd.run_line("xcopy src out /u /p /l /f <nul");
+    assert_eq!(
+        host.stdout(),
+        "C:\\work\\src\\a.txt -> C:\\work\\out\\a.txt (Y/N)? \
+         C:\\work\\src\\b.txt -> C:\\work\\out\\b.txt (Y/N)? 0 File(s)\n"
+    );
+}
+
 // Given a CONFIG.SYS with a startup menu, when COMMAND.COM boots and the user picks 1, then
 // %CONFIG% names the chosen block, the common and chosen SET lines are set and AUTOEXEC.BAT runs.
 #[test]

@@ -761,8 +761,14 @@ static USAGES: &[Usage] = &[
     Usage {
         names: &["SORT"],
         summary: "Sorts its input or a file and writes the result.",
-        syntax: &["SORT [/R] [[drive:][path]filename]"],
-        entries: &[("/R", "Sorts in reverse order.")],
+        syntax: &["SORT [/R] [/+n] [/C] [/UNIQUE] [[drive:][path]filename] [/O [drive:][path]filename]"],
+        entries: &[
+            ("/R", "Sorts in reverse order."),
+            ("/+n", "Compares the lines from their n-th character on."),
+            ("/C", "Tells small from capital letters."),
+            ("/UNIQUE", "Writes equal lines once."),
+            ("/O", "Writes the result to a file, which may be the one read."),
+        ],
     },
     Usage {
         names: &["SUBST"],
@@ -829,15 +835,24 @@ static USAGES: &[Usage] = &[
     Usage {
         names: &["XCOPY"],
         summary: "Copies files and folder trees.",
-        syntax: &["XCOPY source [destination] [/S [/E]] [/I] [/Q] [/F] [/L] [/Y | /-Y] [/C] [/H] [/T]"],
+        syntax: &[
+            "XCOPY source [destination] [/A | /M] [/D[:m-d-y]] [/U] [/EXCLUDE:list[+list]...] [/S [/E]]",
+            "      [/T] [/I] [/Q] [/F] [/L] [/P] [/W] [/Y | /-Y] [/C] [/H] [/R] [/K]",
+        ],
         entries: &[
+            ("/A /M", "Copies only files with the archive attribute; /M then clears it at the source."),
+            ("/D:m-d-y", "Copies files changed on or after the day; without one, files newer than the destination's."),
+            ("/U", "Copies only files the destination already has."),
+            ("/EXCLUDE:list", "Leaves out files whose full path holds one of the lines of the list files."),
             ("/S /E", "Copies subfolders, without or with empty ones."),
             ("/I", "Takes a new destination to be a folder."),
             ("/Q /F", "Shows no names, or full source and destination names."),
             ("/L", "Only lists what would be copied."),
+            ("/P /W", "Asks for each file, or waits for a key before the first."),
             ("/Y /-Y", "Overwrites without asking, or asks."),
             ("/C", "Goes on after errors."),
             ("/H", "Copies hidden and system files too."),
+            ("/R /K", "Overwrites read-only files, or keeps the read-only attribute of the source."),
             ("/T", "Creates only the folder structure."),
         ],
     },
