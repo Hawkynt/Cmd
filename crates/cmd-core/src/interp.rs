@@ -118,6 +118,12 @@ fn label_name(text: &str) -> String {
     text[..end].to_uppercase()
 }
 
+/// UTF-16LE text without its mark; what is no text becomes U+FFFD.
+pub fn decode_utf16(bytes: &[u8]) -> String {
+    let units: Vec<u16> = bytes.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+    String::from_utf16_lossy(&units)
+}
+
 /// Decodes a batch file: UTF-8 when it is valid, otherwise byte-per-character.
 pub fn decode(bytes: &[u8]) -> String {
     match std::str::from_utf8(bytes) {

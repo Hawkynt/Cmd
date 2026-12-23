@@ -3,6 +3,11 @@
 //! regard to case and keep the case they were created with. It is kept as `.reg` text (*Windows
 //! Registry Editor Version 5.00*, the format `regedit` exports), which the host stores.
 
+/// The first line of a `.reg` file.
+pub const REG_HEADER: &str = "Windows Registry Editor Version 5.00";
+/// The first line of the older ANSI form.
+pub const REG_HEADER_ANSI: &str = "REGEDIT4";
+
 /// Where `SETX` keeps the user's variables.
 pub const USER_ENVIRONMENT: &str = "HKCU\\Environment";
 
@@ -131,6 +136,8 @@ impl Data {
             "REG_DWORD" | "REG_DWORD_LITTLE_ENDIAN" => Data::Dword(parse_number(data)? as u32),
             "REG_QWORD" => Data::Qword(parse_number(data)?),
             "REG_BINARY" => Data::Binary(parse_hex(data)?),
+            // Kept as an empty string with its end.
+            "REG_NONE" if data.is_empty() => Data::None(vec![0, 0]),
             "REG_NONE" => Data::None(parse_hex(data)?),
             _ => return None,
         })
@@ -253,7 +260,10 @@ impl Registry {
         let mut key = self.root_mut(path.hive);
         for name in &path.names {
             if key.sub(name).is_none() {
-                key.subkeys.push(Key::named(name));
+                // Windows lists subkeys by name, whatever the order they were made in.
+                let upper = name.to_uppercase();
+                let at = key.subkeys.partition_point(|k| k.name.to_uppercase() < upper);
+                key.subkeys.insert(at, Key::named(name));
                 created = true;
             }
             key = key.sub_mut(name).expect("just made");
@@ -275,7 +285,7 @@ impl Registry {
 
     /// The registry as `.reg` text.
     pub fn to_reg(&self) -> String {
-        let mut out = String::from("Windows Registry Editor Version 5.00\r\n");
+        let mut out = format!("{REG_HEADER}\r\n");
         for (hive, root) in &self.roots {
             for key in &root.subkeys {
                 write_key(&mut out, &KeyPath { hive: *hive, names: vec![key.name.clone()] }, key);
@@ -284,9 +294,25 @@ impl Registry {
         out
     }
 
+    /// The key at `path` with everything below it as `.reg` text, as `REG EXPORT` writes it.
+    pub fn export(&self, path: &KeyPath) -> Option<String> {
+        let mut out = format!("{REG_HEADER}\r\n");
+        write_key(&mut out, path, self.key(path)?);
+        out.push_str("\r\n");
+        Some(out)
+    }
+
     /// Reads `.reg` text; lines it cannot use are passed over.
     pub fn from_reg(text: &str) -> Registry {
         let mut registry = Registry::default();
+        registry.merge_reg(text);
+        registry
+    }
+
+    /// Merges `.reg` text into the registry, deletions included (`[-HKEY…\key]`, `"name"=-`); lines
+    /// it cannot use are passed over. The strings of a `REGEDIT4` file are ANSI in its hex lists too.
+    pub fn merge_reg(&mut self, text: &str) {
+        let ansi = text.lines().find(|l| !l.trim().is_empty()).is_some_and(|l| l.trim() == REG_HEADER_ANSI);
         let mut current: Option<KeyPath> = None;
         let mut pending = String::new();
         for raw in text.lines() {
@@ -297,16 +323,28 @@ impl Registry {
                 continue;
             }
             let line = std::mem::take(&mut pending) + line.trim_start();
-            if let Some(path) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+            if let Some(path) = line.strip_prefix('[').and_then(|l| l.trim_end().strip_suffix(']')) {
+                if let Some(removed) = path.strip_prefix('-') {
+                    current = None;
+                    if let Some(p) = KeyPath::parse(removed) {
+                        self.remove_key(&p);
+                    }
+                    continue;
+                }
                 current = KeyPath::parse(path);
                 if let Some(p) = &current {
-                    registry.create_key(p);
+                    self.create_key(p);
                 }
-            } else if let (Some(path), Some((name, data))) = (&current, parse_reg_value(&line)) {
-                registry.create_key(path).0.set_value(&name, data);
+            } else if let (Some(path), Some((name, change))) = (&current, parse_reg_value(&line, ansi)) {
+                let key = self.create_key(path).0;
+                match change {
+                    Some(data) => key.set_value(&name, data),
+                    None => {
+                        key.remove_value(&name);
+                    }
+                }
             }
         }
-        registry
     }
 }
 
@@ -314,11 +352,36 @@ fn write_key(out: &mut String, path: &KeyPath, key: &Key) {
     out.push_str(&format!("\r\n[{}]\r\n", path.display()));
     for (name, data) in &key.values {
         let name = if name.is_empty() { "@".to_string() } else { quote_reg(name) };
-        out.push_str(&format!("{name}={}\r\n", reg_data(data)));
+        out.push_str(&wrap_hex(&format!("{name}={}", reg_data(data)), data));
+        out.push_str("\r\n");
     }
     for sub in &key.subkeys {
         write_key(out, &path.child(&sub.name), sub);
     }
+}
+
+/// A hex list goes on over lines ending in `\`: one ends once it is longer than 76 characters.
+fn wrap_hex(line: &str, data: &Data) -> String {
+    if matches!(data, Data::Sz(_) | Data::Dword(_)) {
+        return line.to_string();
+    }
+    // The name may hold commas of its own; the list starts at the last `:`.
+    let (head, list) = line.split_at(line.rfind(':').map_or(0, |i| i + 1));
+    let (mut out, mut column) = (head.to_string(), head.encode_utf16().count());
+    let mut bytes = list.split(',').peekable();
+    while let Some(byte) = bytes.next() {
+        out.push_str(byte);
+        if bytes.peek().is_none() {
+            break;
+        }
+        out.push(',');
+        column += byte.len() + 1;
+        if column > 76 {
+            out.push_str("\\\r\n  ");
+            column = 2;
+        }
+    }
+    out
 }
 
 fn quote_reg(s: &str) -> String {
@@ -353,15 +416,18 @@ fn reg_data(data: &Data) -> String {
     }
 }
 
-/// One `"name"=data` or `@=data` line.
-fn parse_reg_value(line: &str) -> Option<(String, Data)> {
+/// One `"name"=data` or `@=data` line; `None` as the data deletes the value (`"name"=-`).
+fn parse_reg_value(line: &str, ansi: bool) -> Option<(String, Option<Data>)> {
     let (name, rest) = if let Some(rest) = line.strip_prefix('@') {
         (String::new(), rest)
     } else {
         let (name, len) = read_quoted(line)?;
         (name, &line[len..])
     };
-    let data = rest.strip_prefix('=')?;
+    let data = rest.trim_start().strip_prefix('=')?.trim_start();
+    if data.trim_end() == "-" {
+        return Some((name, None));
+    }
     let data = if data.starts_with('"') {
         Data::Sz(read_quoted(data)?.0)
     } else if let Some(hex) = data.strip_prefix("dword:") {
@@ -374,6 +440,9 @@ fn parse_reg_value(line: &str) -> Option<(String, Data)> {
             list.split(',').map(|b| u8::from_str_radix(b.trim(), 16).ok()).collect::<Option<_>>()?
         };
         let strings = || {
+            if ansi {
+                return crate::interp::decode(&bytes).split('\0').map(str::to_string).collect::<Vec<_>>();
+            }
             let units: Vec<u16> =
                 bytes.chunks(2).map(|c| u16::from_le_bytes([c[0], *c.get(1).unwrap_or(&0)])).collect();
             String::from_utf16_lossy(&units).split('\0').map(str::to_string).collect::<Vec<_>>()
@@ -393,7 +462,7 @@ fn parse_reg_value(line: &str) -> Option<(String, Data)> {
             _ => return None,
         }
     };
-    Some((name, data))
+    Some((name, Some(data)))
 }
 
 /// A `"…"` string with `\\` and `\"` escapes at the start of `text`, and how many bytes it took.
@@ -556,6 +625,55 @@ mod tests {
         assert!(text.starts_with("Windows Registry Editor Version 5.00\r\n"));
         assert!(text.contains("\"dword\"=dword:deadbeef\r\n"));
         assert_eq!(Registry::from_reg(&text), r);
+    }
+
+    #[test]
+    fn merging_adds_changes_and_deletes() {
+        let mut r = Registry::default();
+        let key = r.create_key(&path("HKCU\\T")).0;
+        key.set_value("keep", Data::Sz("k".into()));
+        key.set_value("old", Data::Sz("o".into()));
+        r.create_key(&path("HKCU\\T\\Gone\\Deep"));
+        r.merge_reg(
+            "Windows Registry Editor Version 5.00\r\n\r\n[HKEY_CURRENT_USER\\T]\r\n; note\r\n\"old\"=-\r\n\
+             \"new\"=dword:0000002a\r\n\r\n[-HKEY_CURRENT_USER\\T\\Gone]\r\n\"lost\"=\"no key is open\"\r\n",
+        );
+        let key = r.key(&path("HKCU\\T")).unwrap();
+        assert_eq!(key.values, vec![("keep".into(), Data::Sz("k".into())), ("new".into(), Data::Dword(42))]);
+        assert!(key.subkeys.is_empty());
+    }
+
+    #[test]
+    fn an_exported_key_imports_as_the_same_tree() {
+        let mut r = Registry::default();
+        let key = r.create_key(&path("HKCU\\T")).0;
+        key.set_value("", Data::Sz("a \\ q".into()));
+        key.set_value("a,b:c", Data::Binary((0..60).collect()));
+        key.set_value("ex", Data::ExpandSz("%PATH%;abc".into()));
+        key.set_value("no", Data::parse("REG_NONE", "", "\\0").unwrap());
+        r.create_key(&path("HKCU\\T\\Zsub\\deep")).0.set_value("d", Data::Qword(7));
+        r.create_key(&path("HKCU\\T\\Asub"));
+        let text = r.export(&path("HKCU\\T")).unwrap();
+        assert_eq!(Registry::from_reg(&text), r);
+        assert!(text.find("Asub").unwrap() < text.find("Zsub").unwrap());
+        assert!(text.ends_with("\"d\"=hex(b):07,00,00,00,00,00,00,00\r\n\r\n"));
+        assert_eq!(r.export(&path("HKCU\\Other")), None);
+    }
+
+    #[test]
+    fn long_hex_lists_are_wrapped_as_reg_exe_wraps_them() {
+        let mut r = Registry::default();
+        r.create_key(&path("HKCU\\T")).0.set_value("bin", Data::Binary((0..0x26).collect()));
+        assert!(r.export(&path("HKCU\\T")).unwrap().contains(
+            "\"bin\"=hex:00,01,02,03,04,05,06,07,08,09,0a,0b,0c,0d,0e,0f,10,11,12,13,14,15,16,\\\r\n  \
+             17,18,19,1a,1b,1c,1d,1e,1f,20,21,22,23,24,25\r\n"
+        ));
+    }
+
+    #[test]
+    fn regedit4_hex_strings_are_ansi() {
+        let r = Registry::from_reg("REGEDIT4\r\n\r\n[HKEY_CURRENT_USER\\X]\r\n\"e\"=hex(2):25,41,25,00\r\n");
+        assert_eq!(r.key(&path("HKCU\\X")).unwrap().value("e"), Some(&Data::ExpandSz("%A%".into())));
     }
 
     #[test]

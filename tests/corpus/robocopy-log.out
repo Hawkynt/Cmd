@@ -1,0 +1,255 @@
+--- first copy
+>> src dst /e /np
+-------------------------------------------------------------------------------
+   ROBOCOPY     ::     Robust File Copy for Windows                              
+-------------------------------------------------------------------------------
+Started ...
+   Source : T\src\
+     Dest : T\dst\
+    Files : *.*
+	    
+  Options : *.* /S /E /DCOPY:DA /COPY:DAT /NP /R:1000000 /W:30 
+------------------------------------------------------------------------------
+	  New Dir          2	T\src\
+	    New File  		       3	a.txt
+	    New File  		       5	b.log
+	  New Dir          0	T\src\empty\
+	  New Dir          1	T\src\sub\
+	    New File  		      10	c.txt
+------------------------------------------------------------------------------
+               Total    Copied   Skipped  Mismatch    FAILED    Extras
+    Dirs :         3         3         0         0         0         0
+   Files :         3         3         0         0         0         0
+   Bytes :        18        18         0         0         0         0
+Times ...
+Ended ...
+el=1
+--- nothing to do
+>> src dst /e /np
+-------------------------------------------------------------------------------
+   ROBOCOPY     ::     Robust File Copy for Windows                              
+-------------------------------------------------------------------------------
+Started ...
+   Source : T\src\
+     Dest : T\dst\
+    Files : *.*
+	    
+  Options : *.* /S /E /DCOPY:DA /COPY:DAT /NP /R:1000000 /W:30 
+------------------------------------------------------------------------------
+	                   2	T\src\
+	                   0	T\src\empty\
+	                   1	T\src\sub\
+------------------------------------------------------------------------------
+               Total    Copied   Skipped  Mismatch    FAILED    Extras
+    Dirs :         3         0         3         0         0         0
+   Files :         3         0         3         0         0         0
+   Bytes :        18         0        18         0         0         0
+Times ...
+Ended ...
+el=0
+--- a mirror with extras
+>> src dst /mir /np
+-------------------------------------------------------------------------------
+   ROBOCOPY     ::     Robust File Copy for Windows                              
+-------------------------------------------------------------------------------
+Started ...
+   Source : T\src\
+     Dest : T\dst\
+    Files : *.*
+	    
+  Options : *.* /S /E /DCOPY:DA /COPY:DAT /PURGE /MIR /NP /R:1000000 /W:30 
+------------------------------------------------------------------------------
+	                   2	T\src\
+	*EXTRA Dir        -1	T\dst\old\
+	  *EXTRA File 		       5	o.txt
+	  *EXTRA File 		       5	extra.txt
+	                   0	T\src\empty\
+	                   1	T\src\sub\
+------------------------------------------------------------------------------
+               Total    Copied   Skipped  Mismatch    FAILED    Extras
+    Dirs :         3         0         3         0         0         1
+   Files :         3         0         3         0         0         2
+   Bytes :        18         0        18         0         0        10
+Times ...
+Ended ...
+el=2
+the extras are gone
+--- list only
+>> src new /s /l
+-------------------------------------------------------------------------------
+   ROBOCOPY     ::     Robust File Copy for Windows                              
+-------------------------------------------------------------------------------
+Started ...
+   Source : T\src\
+     Dest : T\new\
+    Files : *.*
+	    
+  Options : *.* /L /S /DCOPY:DA /COPY:DAT /R:1000000 /W:30 
+------------------------------------------------------------------------------
+	  New Dir          2	T\src\
+	    New File  		       3	a.txt
+	    New File  		       5	b.log
+	  New Dir          0	T\src\empty\
+	  New Dir          1	T\src\sub\
+	    New File  		      10	c.txt
+------------------------------------------------------------------------------
+               Total    Copied   Skipped  Mismatch    FAILED    Extras
+    Dirs :         3         3         0         0         0         0
+   Files :         3         3         0         0         0         0
+   Bytes :        18        18         0         0         0         0
+Times ...
+Ended ...
+el=1
+nothing was made
+--- no header, no summary
+>> src d3 /e /np /njh /njs
+	  New Dir          2	T\src\
+	    New File  		       3	a.txt
+	    New File  		       5	b.log
+	  New Dir          0	T\src\empty\
+	  New Dir          1	T\src\sub\
+	    New File  		      10	c.txt
+el=1
+>> src d3 /e /np /njh /njs /v
+	                   2	T\src\
+	          same		       3	a.txt
+	          same		       5	b.log
+	                   0	T\src\empty\
+	                   1	T\src\sub\
+	          same		      10	c.txt
+el=0
+>> src d3 /e /np /njh /njs /is
+	                   2	T\src\
+	    Same      		       3	a.txt
+	    Same      		       5	b.log
+	                   0	T\src\empty\
+	                   1	T\src\sub\
+	    Same      		      10	c.txt
+el=1
+--- columns
+>> src d4 /e /np /njh /njs /ns
+	  New Dir   	T\src\
+	    New File  			a.txt
+	    New File  			b.log
+	  New Dir   	T\src\empty\
+	  New Dir   	T\src\sub\
+	    New File  			c.txt
+el=1
+>> src d5 /e /np /njh /njs /nc
+	       2	T\src\
+	  		       3	a.txt
+	  		       5	b.log
+	       0	T\src\empty\
+	       1	T\src\sub\
+	  		      10	c.txt
+el=1
+>> src d6 /e /np /njh /njs /fp
+	  New Dir          2	T\src\
+	    New File  		       3	T\src\a.txt
+	    New File  		       5	T\src\b.log
+	  New Dir          0	T\src\empty\
+	  New Dir          1	T\src\sub\
+	    New File  		      10	T\src\sub\c.txt
+el=1
+>> src d7 /e /np /njh /njs /ndl
+	    New File  		       3	T\src\a.txt
+	    New File  		       5	T\src\b.log
+	    New File  		      10	T\src\sub\c.txt
+el=1
+>> src d8 /e /np /njs /njh /nfl
+	  New Dir          2	T\src\
+	  New Dir          0	T\src\empty\
+	  New Dir          1	T\src\sub\
+el=1
+2
+0
+--- units
+>> big b1 /np /njh
+	  New Dir          1	T\big\
+	    New File  		   1.5 m	f
+------------------------------------------------------------------------------
+               Total    Copied   Skipped  Mismatch    FAILED    Extras
+    Dirs :         1         1         0         0         0         0
+   Files :         1         1         0         0         0         0
+   Bytes :    1.56 m    1.56 m         0         0         0         0
+Times ...
+Ended ...
+el=1
+>> big b2 /np /njh /bytes
+	  New Dir          1	T\big\
+	    New File  		 1638400	f
+------------------------------------------------------------------------------
+               Total    Copied   Skipped  Mismatch    FAILED    Extras
+    Dirs :         1         1         0         0         0         0
+   Files :         1         1         0         0         0         0
+   Bytes :   1638400   1638400         0         0         0         0
+Times ...
+Ended ...
+el=1
+--- log files
+>> src d10 /np /njh /njs /log:job.log
+ Log File : T\job.log
+el=1
+	    New File  		       3	a.txt
+	    New File  		       5	b.log
+>> src d10 /np /njh /njs /v /log+:job.log /tee
+ Log File : T\job.log
+	                   2	T\src\
+	          same		       3	a.txt
+	          same		       5	b.log
+el=0
+2
+--- errors
+>> nosuch d11
+-------------------------------------------------------------------------------
+   ROBOCOPY     ::     Robust File Copy for Windows                              
+-------------------------------------------------------------------------------
+Started ...
+   Source : T\nosuch\
+     Dest : T\d11\
+    Files : *.*
+	    
+  Options : *.* /DCOPY:DA /COPY:DAT /R:1000000 /W:30 
+------------------------------------------------------------------------------
+ERROR 2 (0x00000002) Accessing Source Directory T\nosuch\
+The system cannot find the file specified.
+el=16
+>> src
+-------------------------------------------------------------------------------
+   ROBOCOPY     ::     Robust File Copy for Windows                              
+-------------------------------------------------------------------------------
+Started ...
+   Source : T\src\
+     Dest - 
+    Files : *.*
+	    
+  Options : *.* /DCOPY:DA /COPY:DAT /R:1000000 /W:30 
+------------------------------------------------------------------------------
+ERROR : No Destination Directory Specified.
+       Simple Usage :: ROBOCOPY source destination /MIR
+             source :: Source Directory (drive:\path or \\server\share\path).
+        destination :: Destination Dir  (drive:\path or \\server\share\path).
+               /MIR :: Mirror a complete directory tree.
+    For more usage information run ROBOCOPY /?
+                                                          
+****  /MIR can DELETE files as well as copy them 
+el=16
+>> src d11 /bogus
+-------------------------------------------------------------------------------
+   ROBOCOPY     ::     Robust File Copy for Windows                              
+-------------------------------------------------------------------------------
+Started ...
+   Source - T\src\
+     Dest - T\d11\
+    Files : 
+  Options : /DCOPY:DA /COPY:DAT /R:1000000 /W:30 
+------------------------------------------------------------------------------
+ERROR : Invalid Parameter #3 : "/bogus"
+       Simple Usage :: ROBOCOPY source destination /MIR
+             source :: Source Directory (drive:\path or \\server\share\path).
+        destination :: Destination Dir  (drive:\path or \\server\share\path).
+               /MIR :: Mirror a complete directory tree.
+    For more usage information run ROBOCOPY /?
+                                                          
+****  /MIR can DELETE files as well as copy them 
+el=16

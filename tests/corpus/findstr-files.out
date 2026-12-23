@@ -1,0 +1,63 @@
+--- /S
+aaa\q.txt:apple aaa
+m.txt:apple
+sub\b.txt:apple pie
+sub\deep\d.txt:apple deep
+el=0
+aaa\q.txt:1:apple aaa
+m.txt:1:apple
+sub\b.txt:2:apple pie
+sub\deep\d.txt:1:apple deep
+z.txt:1:Apple tart
+aaa\q.txt
+m.txt
+sub\b.txt
+sub\c.log
+sub\deep\d.txt
+sub\b.txt:apple pie
+.\sub\b.txt:apple pie
+.\sub\deep\d.txt:apple deep
+el=1
+--- without /S
+m.txt:apple
+apple
+m.txt:apple
+sub\c.log:apple
+m.txt:apple
+FINDSTR: Cannot open nofile.txt
+el=0
+FINDSTR: Cannot open nofile.txt
+el=1
+--- /G
+apple pie
+sub\b.txt:apple pie
+apple pie
+xx
+apple pie
+FINDSTR: Cannot read strings from nofile.lst
+el=2
+FINDSTR: No search strings
+FINDSTR: Argument missing after /g
+el=2
+--- /F
+m.txt:apple
+sub\c.log:apple
+m.txt:1:apple
+sub\c.log:1:apple
+m.txt:apple
+sub\c.log:apple
+sub\b.txt:apple pie
+m.txt:apple
+sub\c.log:apple
+FINDSTR: Cannot open nofile.txt
+el=0
+FINDSTR: Cannot open *.txt
+el=1
+FINDSTR: Cannot read file list from nofile.lst
+el=2
+--- switches
+apple
+FINDSTR: /q ignored
+sub\c.log:1:apple
+FINDSTR: Bad command line
+el=2
