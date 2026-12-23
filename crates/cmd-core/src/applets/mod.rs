@@ -26,6 +26,7 @@ mod taskkill;
 mod tasklist;
 mod tree;
 mod where_files;
+mod whoami;
 mod xcopy;
 
 pub use console::expand_macro;
@@ -84,7 +85,7 @@ pub fn lookup<H: Host>(name: &str, dialect: Dialect) -> Option<Applet<H>> {
             "ping" => Some(ping::ping),
             "mountvol" => Some(drives::mountvol),
             "hostname" => Some(net::hostname),
-            "whoami" => Some(net::whoami),
+            "whoami" => Some(whoami::whoami),
             "ipconfig" => Some(net::ipconfig),
             "netstat" => Some(net::netstat),
             "route" => Some(net::route),

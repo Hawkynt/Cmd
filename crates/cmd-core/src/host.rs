@@ -47,6 +47,19 @@ pub struct MemoryInfo {
     pub available_kib: u64,
 }
 
+/// Who runs this process (`WHOAMI`), in the numbers a Unix host knows its accounts by.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Identity {
+    /// The effective user id; 0 is root.
+    pub uid: u32,
+    /// The account's name.
+    pub user: String,
+    /// The primary and the supplementary groups: id and name, the primary one first.
+    pub groups: Vec<(u32, String)>,
+    /// The login session's id.
+    pub session: u32,
+}
+
 /// One network adapter (`IPCONFIG`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Interface {
@@ -566,6 +579,10 @@ pub trait Host {
     }
     /// The host's memory.
     fn memory(&self) -> Option<MemoryInfo> {
+        None
+    }
+    /// Who runs this process; `None` when the host does not know accounts by number.
+    fn identity(&self) -> Option<Identity> {
         None
     }
     /// The host's network configuration.

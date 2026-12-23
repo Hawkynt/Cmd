@@ -829,9 +829,20 @@ static USAGES: &[Usage] = &[
     },
     Usage {
         names: &["WHOAMI"],
-        summary: "Shows the current user as computer\\user.",
-        syntax: &["WHOAMI"],
-        entries: &[],
+        summary: "Shows the current user as computer\\user, with its SID, groups and privileges.",
+        syntax: &[
+            "WHOAMI",
+            "WHOAMI { [/USER] [/GROUPS] [/PRIV] | /ALL } [/FO format] [/NH]",
+            "WHOAMI /LOGONID | /UPN | /FQDN",
+        ],
+        entries: &[
+            ("/USER /GROUPS /PRIV", "Shows the user's SID, the groups, the privileges."),
+            ("/ALL", "Shows all three."),
+            ("/FO", "TABLE, LIST or CSV."),
+            ("/NH", "Leaves out the headings of a table or of CSV."),
+            ("/LOGONID", "Shows the SID of the session."),
+            ("/UPN /FQDN", "Name a domain account, which there is none of."),
+        ],
     },
     Usage {
         names: &["XCOPY"],
