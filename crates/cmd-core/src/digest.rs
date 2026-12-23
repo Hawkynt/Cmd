@@ -1,4 +1,4 @@
-//! Message digests and Base64 for `CERTUTIL`: MD5 (RFC 1321), SHA-1, SHA-256, SHA-384 and SHA-512
+//! Message digests and Base64 for `CERTUTIL`: MD2 (RFC 1319), MD4 (RFC 1320), MD5 (RFC 1321), SHA-1, SHA-256, SHA-384 and SHA-512
 //! (FIPS 180-4), Base64 (RFC 4648). Written from the normative texts: the RustCrypto crates would be
 //! the licence-compatible choice, but `cmd-core` takes no dependencies (spec §10). The round
 //! constants are generated from their definitions in those texts (RFC 1321 §3.4: the integer part
@@ -8,6 +8,8 @@
 /// The digests `CERTUTIL -hashfile` offers, by the name it takes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Algorithm {
+    Md2,
+    Md4,
     Md5,
     Sha1,
     Sha256,
@@ -19,6 +21,8 @@ impl Algorithm {
     /// The algorithm called `name` (any case), as `CERTUTIL` spells them.
     pub fn from_name(name: &str) -> Option<Self> {
         Some(match name.to_ascii_uppercase().as_str() {
+            "MD2" => Algorithm::Md2,
+            "MD4" => Algorithm::Md4,
             "MD5" => Algorithm::Md5,
             "SHA1" => Algorithm::Sha1,
             "SHA256" => Algorithm::Sha256,
@@ -31,6 +35,8 @@ impl Algorithm {
     /// The name `CERTUTIL` prints.
     pub fn name(self) -> &'static str {
         match self {
+            Algorithm::Md2 => "MD2",
+            Algorithm::Md4 => "MD4",
             Algorithm::Md5 => "MD5",
             Algorithm::Sha1 => "SHA1",
             Algorithm::Sha256 => "SHA256",
@@ -42,6 +48,8 @@ impl Algorithm {
     /// The digest of `data`.
     pub fn digest(self, data: &[u8]) -> Vec<u8> {
         match self {
+            Algorithm::Md2 => md2(data).to_vec(),
+            Algorithm::Md4 => md4(data).to_vec(),
             Algorithm::Md5 => md5(data).to_vec(),
             Algorithm::Sha1 => sha1(data).to_vec(),
             Algorithm::Sha256 => sha256(data).to_vec(),
@@ -185,6 +193,91 @@ const SHA384_H: [u64; 8] = [
     0xdb0c2e0d64f98fa7,
     0x47b5481dbefa4fa4,
 ];
+
+/// MD2's substitution table, made from the digits of pi (RFC 1319 §3.2, `PI_SUBST`), copied exactly.
+const MD2_S: [u8; 256] = [
+    41, 46, 67, 201, 162, 216, 124, 1, 61, 54, 84, 161, 236, 240, 6, 19, 98, 167, 5, 243, 192, 199, 115, 140, 152, 147,
+    43, 217, 188, 76, 130, 202, 30, 155, 87, 60, 253, 212, 224, 22, 103, 66, 111, 24, 138, 23, 229, 18, 190, 78, 196,
+    214, 218, 158, 222, 73, 160, 251, 245, 142, 187, 47, 238, 122, 169, 104, 121, 145, 21, 178, 7, 63, 148, 194, 16,
+    137, 11, 34, 95, 33, 128, 127, 93, 154, 90, 144, 50, 39, 53, 62, 204, 231, 191, 247, 151, 3, 255, 25, 48, 179, 72,
+    165, 181, 209, 215, 94, 146, 42, 172, 86, 170, 198, 79, 184, 56, 210, 150, 164, 125, 182, 118, 252, 107, 226, 156,
+    116, 4, 241, 69, 157, 112, 89, 100, 113, 135, 32, 134, 91, 207, 101, 230, 45, 168, 2, 27, 96, 37, 173, 174, 176,
+    185, 246, 28, 70, 97, 105, 52, 64, 126, 15, 85, 71, 163, 35, 221, 81, 175, 58, 195, 92, 249, 206, 186, 197, 234,
+    38, 44, 83, 13, 110, 133, 40, 132, 9, 211, 223, 205, 244, 65, 129, 77, 82, 106, 220, 55, 200, 108, 193, 171, 250,
+    36, 225, 123, 8, 12, 189, 177, 74, 120, 136, 149, 139, 227, 99, 232, 109, 233, 203, 213, 254, 59, 0, 29, 57, 242,
+    239, 183, 14, 102, 88, 208, 228, 166, 119, 114, 248, 235, 117, 75, 10, 49, 68, 80, 180, 143, 237, 31, 26, 219, 153,
+    141, 51, 159, 17, 131, 20,
+];
+
+/// MD2 (RFC 1319 §3): each block is padded with its own missing length, and a checksum block follows
+/// the message.
+fn md2(data: &[u8]) -> [u8; 16] {
+    let mut message = data.to_vec();
+    let missing = 16 - data.len() % 16;
+    message.extend(std::iter::repeat_n(missing as u8, missing));
+    let mut checksum = [0u8; 16];
+    let mut last = 0;
+    for block in message.chunks(16) {
+        for (sum, byte) in checksum.iter_mut().zip(block) {
+            *sum ^= MD2_S[usize::from(byte ^ last)];
+            last = *sum;
+        }
+    }
+    message.extend(checksum);
+    let mut state = [0u8; 48];
+    for block in message.chunks(16) {
+        for (i, byte) in block.iter().enumerate() {
+            state[16 + i] = *byte;
+            state[32 + i] = byte ^ state[i];
+        }
+        let mut t = 0u8;
+        for round in 0..18u8 {
+            for x in &mut state {
+                *x ^= MD2_S[usize::from(t)];
+                t = *x;
+            }
+            t = t.wrapping_add(round);
+        }
+    }
+    state[..16].try_into().expect("16 bytes")
+}
+
+/// MD4 (RFC 1320 §3.4): three rounds of sixteen steps over each block.
+fn md4(data: &[u8]) -> [u8; 16] {
+    /// The order each round reads the block's words in, and its left rotations.
+    const ORDER: [[usize; 16]; 3] = [
+        [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
+        [0, 4, 8, 12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15],
+        [0, 8, 4, 12, 2, 10, 6, 14, 1, 9, 5, 13, 3, 11, 7, 15],
+    ];
+    const SHIFTS: [[u32; 4]; 3] = [[3, 7, 11, 19], [3, 5, 9, 13], [3, 9, 11, 15]];
+    /// Added in each round: nothing, then the square roots of 2 and 3.
+    const ADDED: [u32; 3] = [0, 0x5a827999, 0x6ed9eba1];
+    let mut h: [u32; 4] = [0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476];
+    for chunk in pad(data, 64, 8, false).chunks(64) {
+        let words: Vec<u32> = chunk.chunks(4).map(|w| u32::from_le_bytes(w.try_into().expect("4 bytes"))).collect();
+        let [mut a, mut b, mut c, mut d] = h;
+        for round in 0..3 {
+            for step in 0..16 {
+                let mixed = match round {
+                    0 => (b & c) | (!b & d),
+                    1 => (b & c) | (b & d) | (c & d),
+                    _ => b ^ c ^ d,
+                };
+                let sum = a.wrapping_add(mixed).wrapping_add(words[ORDER[round][step]]).wrapping_add(ADDED[round]);
+                (a, d, c, b) = (d, c, b, sum.rotate_left(SHIFTS[round][step % 4]));
+            }
+        }
+        for (x, n) in h.iter_mut().zip([a, b, c, d]) {
+            *x = x.wrapping_add(n);
+        }
+    }
+    let mut out = [0; 16];
+    for (i, v) in h.iter().enumerate() {
+        out[i * 4..i * 4 + 4].copy_from_slice(&v.to_le_bytes());
+    }
+    out
+}
 
 /// MD5's per-round left rotations (RFC 1321 §3.4).
 const MD5_S: [u32; 16] = [7, 12, 17, 22, 5, 9, 14, 20, 4, 11, 16, 23, 6, 10, 15, 21];
@@ -386,6 +479,25 @@ mod tests {
 
     fn hash(a: Algorithm, data: &[u8]) -> String {
         hex(&a.digest(data))
+    }
+
+    #[test]
+    fn rfc_1319_and_1320_test_suites() {
+        let letters = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+        let digits = b"12345678901234567890123456789012345678901234567890123456789012345678901234567890";
+        let suite: [(&[u8], &str, &str); 7] = [
+            (b"", "8350e5a3e24c153df2275c9f80692773", "31d6cfe0d16ae931b73c59d7e0c089c0"),
+            (b"a", "32ec01ec4a6dac72c0ab96fb34c0b5d1", "bde52cb31de33e46245e05fbdbd6fb24"),
+            (b"abc", "da853b0d3f88d99b30283a69e6ded6bb", "a448017aaf21d8525fc10ae87aa6729d"),
+            (b"message digest", "ab4f496bfb2a530b219ff33031fe06b0", "d9130a8164549fe818874806e1c7014b"),
+            (b"abcdefghijklmnopqrstuvwxyz", "4e8ddff3650292ab5a4108c3aa47940b", "d79e1c308aa5bbcdeea8ed63df412da9"),
+            (letters, "da33def2a42df13975352846c30338cd", "043f8582f241db351ce627e153e7f0e4"),
+            (digits, "d5976f79d83d3a0dc9806c3c66f3efd8", "e33b4ddc9c38f2199c3e7b164fcc0536"),
+        ];
+        for (message, md2, md4) in suite {
+            assert_eq!(hash(Algorithm::Md2, message), md2);
+            assert_eq!(hash(Algorithm::Md4, message), md4);
+        }
     }
 
     #[test]

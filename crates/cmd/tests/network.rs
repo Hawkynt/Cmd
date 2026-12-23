@@ -1,9 +1,10 @@
 //! The network tools against the real host (`docs/SPEC.md` §6, §8): the host's `ping`, and DNS
-//! questions to a fake server on a local UDP port. Nothing here leaves the machine except the one
+//! questions to a fake server on a local UDP port, downloads from one on a local TCP port. Nothing here leaves the machine except the one
 //! echo `PING` sends to a documentation address (RFC 5737), which nobody answers.
 #![cfg(unix)]
 
-use std::net::UdpSocket;
+use std::io::{Read, Write};
+use std::net::{TcpListener, UdpSocket};
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
@@ -82,4 +83,53 @@ fn netstat_repeats_until_the_output_goes_away() {
     let text = String::from_utf8_lossy(&out.stdout);
     assert_eq!(text.matches("Interface Statistics").count(), 2, "{text}");
     assert!(start.elapsed() < Duration::from_secs(5));
+}
+
+/// An HTTP server on a free local port that has `/f.txt` and nothing else, for `answers` requests.
+fn fake_http(answers: usize) -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for _ in 0..answers {
+            let Ok((mut stream, _)) = listener.accept() else { return };
+            let mut request = Vec::new();
+            let mut buffer = [0u8; 1024];
+            while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                match stream.read(&mut buffer) {
+                    Ok(n) if n > 0 => request.extend(&buffer[..n]),
+                    _ => break,
+                }
+            }
+            let (status, body) = match request.starts_with(b"GET /f.txt ") {
+                true => ("200 OK", "served\r\n"),
+                false => ("404 Not Found", "no such file"),
+            };
+            let length = body.len();
+            let _ = write!(stream, "HTTP/1.1 {status}\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{body}");
+        }
+    });
+    port
+}
+
+// Given a server on a local port, `-urlcache` downloads a file through the host's curl or wget, and
+// a missing one is certutil.exe's 404 (recorded).
+#[test]
+#[ignore = "OsIntegration: an HTTP server on a local port, the host's curl or wget"]
+fn certutil_downloads_from_a_local_server() {
+    let port = fake_http(2);
+    let file = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("certutil-download.txt");
+    let _ = std::fs::remove_file(&file);
+    let out = cmd(&format!("certutil -urlcache -split -f http://127.0.0.1:{port}/f.txt certutil-download.txt"));
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "****  Online  ****\nCertUtil: -URLCache command completed successfully.\n"
+    );
+    assert_eq!(std::fs::read(&file).unwrap(), b"served\r\n");
+    std::fs::remove_file(&file).unwrap();
+    let out = cmd(&format!("certutil -urlcache -split -f http://127.0.0.1:{port}/none.txt certutil-download.txt"));
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "****  Online  ****\nCertUtil: -URLCache command FAILED: 0x80190194 (-2145844844 HTTP_E_STATUS_NOT_FOUND)\n\
+         CertUtil: Not found (404).\n"
+    );
 }

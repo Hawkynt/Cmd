@@ -468,13 +468,20 @@ static USAGES: &[Usage] = &[
     },
     Usage {
         names: &["CERTUTIL"],
-        summary: "Hashes files and converts them to and from Base64.",
+        summary: "Hashes files, converts them to and from Base64 or hexadecimal, and downloads them.",
         syntax: &[
-            "CERTUTIL [-f] -hashfile file [MD5 | SHA1 | SHA256 | SHA384 | SHA512]",
+            "CERTUTIL -hashfile file [MD2 | MD4 | MD5 | SHA1 | SHA256 | SHA384 | SHA512]",
             "CERTUTIL [-f] -encode in out",
             "CERTUTIL [-f] -decode in out",
+            "CERTUTIL [-f] -encodehex in out [type]",
+            "CERTUTIL [-f] -decodehex in out",
+            "CERTUTIL -urlcache [-split] -f url [file]",
         ],
-        entries: &[("-f", "Overwrites the output file.")],
+        entries: &[
+            ("-f", "Overwrites the output file."),
+            ("type", "4: bytes only, 5: with characters, 10: with addresses, 11: with both, 12: one string."),
+            ("-split", "Names the downloaded file after the URL when no file is given."),
+        ],
     },
     Usage {
         names: &["CHOICE"],
