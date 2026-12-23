@@ -810,11 +810,16 @@ static USAGES: &[Usage] = &[
     Usage {
         names: &["WHERE"],
         summary: "Shows where files matching a pattern are, in the current folder and the PATH.",
-        syntax: &["WHERE pattern [...]"],
-        entries: &[(
-            "pattern",
-            "A name or wildcard; a name without extension also matches with the PATHEXT extensions.",
-        )],
+        syntax: &["WHERE [/R dir] [/Q] [/F] [/T] pattern [...]"],
+        entries: &[
+            ("/R dir", "Searches the folder and everything below it instead."),
+            ("/Q", "Shows nothing; ERRORLEVEL tells whether there was a match."),
+            ("/F", "Shows the names in double quotes."),
+            ("/T", "Shows size, date and time too."),
+            ("pattern", "A name or wildcard, which also matches with the PATHEXT extensions."),
+            ("$var:pattern", "Searches the folders the variable lists."),
+            ("path:pattern", "Searches the folders named, separated by semicolons."),
+        ],
     },
     Usage {
         names: &["WHOAMI"],
