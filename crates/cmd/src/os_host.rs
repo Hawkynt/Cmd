@@ -616,6 +616,10 @@ impl Host for OsHost {
         crate::netaction::dns_cache()
     }
 
+    fn download(&mut self, url: &str) -> Result<Vec<u8>, cmd_core::host::DownloadError> {
+        crate::download::fetch(url)
+    }
+
     fn interface_counters(&self) -> Vec<InterfaceCounters> {
         crate::sysinfo::interface_counters()
     }

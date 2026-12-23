@@ -10,6 +10,7 @@ mod console;
 mod deltree;
 mod drives;
 mod fc;
+mod findstr;
 mod forfiles;
 mod format;
 mod mem;
@@ -77,7 +78,7 @@ pub fn lookup<H: Host>(name: &str, dialect: Dialect) -> Option<Applet<H>> {
             _ => None,
         },
         Dialect::Cmd => match stem {
-            "findstr" => Some(findstr),
+            "findstr" => Some(findstr::findstr),
             "where" => Some(where_files::where_files),
             "timeout" => Some(timeout),
             "robocopy" => Some(robocopy::robocopy),
@@ -273,206 +274,6 @@ fn find<H: Host>(me: &mut Interpreter<H>, rest: &str, io: &Io) -> Flow {
         }
     }
     done(me, if any { 0 } else { 1 })
-}
-
-/// `FINDSTR [/I] [/V] [/L|/R] [/B] [/E] [/X] [/N] [/M] [/C:string] [strings] [files]`
-fn findstr<H: Host>(me: &mut Interpreter<H>, rest: &str, io: &Io) -> Flow {
-    let args = split_program_args(rest);
-    let (mut ci, mut invert, mut literal, mut begin, mut end, mut number, mut names_only) =
-        (false, false, false, false, false, false, false);
-    let mut patterns: Vec<String> = Vec::new();
-    let mut words: Option<String> = None;
-    let mut files = Vec::new();
-    for a in args {
-        if let Some(flags) = a.strip_prefix('/') {
-            let upper = flags.to_uppercase();
-            if upper.starts_with("C:") {
-                patterns.push(flags[2..].to_string());
-                continue;
-            }
-            for f in upper.chars() {
-                match f {
-                    'I' => ci = true,
-                    'V' => invert = true,
-                    'L' => literal = true,
-                    'R' => literal = false,
-                    'B' => begin = true,
-                    'E' => end = true,
-                    'X' => {
-                        begin = true;
-                        end = true
-                    }
-                    'N' => number = true,
-                    'M' => names_only = true,
-                    _ => {}
-                }
-            }
-        } else if patterns.is_empty() && words.is_none() {
-            words = Some(a);
-        } else {
-            files.push(a);
-        }
-    }
-    if let Some(w) = words {
-        patterns.extend(w.split(' ').filter(|s| !s.is_empty()).map(str::to_string));
-    }
-    if patterns.is_empty() {
-        me.errln(io, "FINDSTR: Bad command line");
-        return done(me, 2);
-    }
-    let sources = match inputs(me, &files, io) {
-        Ok(s) => s,
-        Err(f) => {
-            me.errln(io, &format!("FINDSTR: Cannot open {f}"));
-            return done(me, 1);
-        }
-    };
-    let matcher = |line: &str| -> bool {
-        patterns.iter().any(|p| {
-            let (p, l) = if ci { (p.to_lowercase(), line.to_lowercase()) } else { (p.clone(), line.to_string()) };
-            if literal {
-                match (begin, end) {
-                    (true, true) => l == p,
-                    (true, false) => l.starts_with(&p),
-                    (false, true) => l.ends_with(&p),
-                    _ => l.contains(&p),
-                }
-            } else {
-                let mut re = p.clone();
-                if begin && !re.starts_with('^') {
-                    re.insert(0, '^');
-                }
-                if end && !re.ends_with('$') {
-                    re.push('$');
-                }
-                regex_search(&re, &l)
-            }
-        })
-    };
-    let many = sources.len() > 1;
-    let mut any = false;
-    for mut input in sources {
-        let mut i = 0;
-        while let Some(line) = input.next(me, io) {
-            i += 1;
-            if matcher(&line) == invert {
-                continue;
-            }
-            any = true;
-            if names_only {
-                if let Some(n) = &input.name {
-                    me.outln(io, n);
-                }
-                break;
-            }
-            let mut out = String::new();
-            if many {
-                out.push_str(&format!("{}:", input.name.as_deref().unwrap_or("")));
-            }
-            if number {
-                out.push_str(&format!("{i}:"));
-            }
-            out.push_str(&line);
-            me.outln(io, &out);
-        }
-    }
-    done(me, if any { 0 } else { 1 })
-}
-
-/// FINDSTR's regular expressions: `.` `*` `^` `$` `[class]` `[^class]` `\<` `\>` and `\x`.
-fn regex_search(re: &str, line: &str) -> bool {
-    #[derive(Debug)]
-    enum Atom {
-        Char(char),
-        Any,
-        Class(Vec<(char, char)>, bool),
-        WordStart,
-        WordEnd,
-    }
-    let mut atoms: Vec<(Atom, bool)> = Vec::new();
-    let c: Vec<char> = re.chars().collect();
-    let anchored_start = c.first() == Some(&'^');
-    let mut i = usize::from(anchored_start);
-    let anchored_end = c.len() > i && c.last() == Some(&'$') && (c.len() < 2 || c[c.len() - 2] != '\\');
-    let limit = if anchored_end { c.len() - 1 } else { c.len() };
-    while i < limit {
-        let atom = match c[i] {
-            '.' => Atom::Any,
-            '\\' if i + 1 < limit => {
-                i += 1;
-                match c[i] {
-                    '<' => Atom::WordStart,
-                    '>' => Atom::WordEnd,
-                    x => Atom::Char(x),
-                }
-            }
-            '[' => {
-                let mut j = i + 1;
-                let negate = c.get(j) == Some(&'^');
-                if negate {
-                    j += 1;
-                }
-                let mut ranges = Vec::new();
-                while j < limit && c[j] != ']' {
-                    if j + 2 < limit && c[j + 1] == '-' && c[j + 2] != ']' {
-                        ranges.push((c[j], c[j + 2]));
-                        j += 3;
-                    } else {
-                        ranges.push((c[j], c[j]));
-                        j += 1;
-                    }
-                }
-                i = j;
-                Atom::Class(ranges, negate)
-            }
-            x => Atom::Char(x),
-        };
-        i += 1;
-        let star = i < limit && c[i] == '*';
-        if star {
-            i += 1;
-        }
-        atoms.push((atom, star));
-    }
-    let l: Vec<char> = line.chars().collect();
-    let is_word = |ch: Option<&char>| ch.is_some_and(|c| c.is_alphanumeric() || *c == '_');
-    fn one(a: &Atom, ch: char) -> bool {
-        match a {
-            Atom::Char(x) => *x == ch,
-            Atom::Any => true,
-            Atom::Class(r, neg) => r.iter().any(|(lo, hi)| (*lo..=*hi).contains(&ch)) != *neg,
-            _ => false,
-        }
-    }
-    fn go(atoms: &[(Atom, bool)], l: &[char], pos: usize, end: bool, is_word: &dyn Fn(Option<&char>) -> bool) -> bool {
-        let Some(((atom, star), rest)) = atoms.split_first() else {
-            return !end || pos == l.len();
-        };
-        match atom {
-            Atom::WordStart => {
-                return !is_word(pos.checked_sub(1).and_then(|p| l.get(p)))
-                    && is_word(l.get(pos))
-                    && go(rest, l, pos, end, is_word);
-            }
-            Atom::WordEnd => {
-                return is_word(pos.checked_sub(1).and_then(|p| l.get(p)))
-                    && !is_word(l.get(pos))
-                    && go(rest, l, pos, end, is_word);
-            }
-            _ => {}
-        }
-        if *star {
-            let mut n = 0;
-            while pos + n < l.len() && one(atom, l[pos + n]) {
-                n += 1;
-            }
-            (0..=n).rev().any(|k| go(rest, l, pos + k, end, is_word))
-        } else {
-            pos < l.len() && one(atom, l[pos]) && go(rest, l, pos + 1, end, is_word)
-        }
-    }
-    let starts: Vec<usize> = if anchored_start { vec![0] } else { (0..=l.len()).collect() };
-    starts.into_iter().any(|s| go(&atoms, &l, s, anchored_end, &is_word))
 }
 
 /// `MORE [files]`: passes the text through (no paging when not interactive). MS-DOS 6.22's MORE
@@ -697,24 +498,4 @@ fn timeout<H: Host>(me: &mut Interpreter<H>, rest: &str, io: &Io) -> Flow {
     }
     me.outln(io, "");
     done(me, 0)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::regex_search;
-
-    #[test]
-    fn findstr_regular_expressions() {
-        assert!(regex_search("al.ha", "alpha"));
-        assert!(regex_search("^a", "abc"));
-        assert!(!regex_search("^b", "abc"));
-        assert!(regex_search("c$", "abc"));
-        assert!(regex_search("[0-9][0-9]*x", "id 42x"));
-        assert!(!regex_search("[^a-z]", "abc"));
-        assert!(regex_search("\\<word\\>", "a word here"));
-        assert!(!regex_search("\\<word\\>", "swordfish"));
-        assert!(regex_search("a\\.b", "a.b"));
-        assert!(!regex_search("a\\.b", "axb"));
-        assert!(regex_search("^$", ""));
-    }
 }

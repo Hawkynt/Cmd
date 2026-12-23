@@ -113,6 +113,21 @@ pub struct CachedRecord {
     pub ttl: Option<u32>,
 }
 
+/// Why a download failed (`CERTUTIL -urlcache`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DownloadError {
+    /// The server's name could not be resolved.
+    UnknownHost,
+    /// Nothing answered at the address.
+    NoConnection,
+    /// The server answered with this HTTP status.
+    Status(u16),
+    /// The host has no download tool.
+    NoTool,
+    /// Anything else.
+    Other,
+}
+
 /// A route of the host (`NETSTAT -r`, `ROUTE PRINT`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Route {
@@ -611,6 +626,10 @@ pub trait Host {
     /// The resolver cache (`IPCONFIG /DISPLAYDNS`); `None` when the host cannot show it.
     fn dns_cache(&self) -> Option<Vec<CachedRecord>> {
         None
+    }
+    /// The contents of a URL (`CERTUTIL -urlcache`).
+    fn download(&mut self, _url: &str) -> Result<Vec<u8>, DownloadError> {
+        Err(DownloadError::NoTool)
     }
     /// The host's routes, IPv4 and IPv6.
     fn routes(&self) -> Vec<Route> {

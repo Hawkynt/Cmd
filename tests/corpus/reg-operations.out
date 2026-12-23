@@ -1,0 +1,123 @@
+--- questions
+The operation completed successfully.
+Value x exists, overwrite(Yes/No)? The operation was canceled by the user.
+
+HKEY_CURRENT_USER\Software\CmdRegOps
+    x    REG_SZ    1
+
+Value x exists, overwrite(Yes/No)? The operation completed successfully.
+Delete the registry value x (Yes/No)? The operation was canceled by the user.
+el=1
+Delete the registry value x (Yes/No)? The operation completed successfully.
+el=0
+Permanently delete the registry key HKEY_CURRENT_USER\Software\CmdRegOps (Yes/No)? The operation was canceled by the user.
+el=0
+Delete all values under the registry key HKEY_CURRENT_USER\Software\CmdRegOps (Yes/No)? The operation completed successfully.
+--- EXPORT
+The operation completed successfully.
+Windows Registry Editor Version 5.00
+
+[HKEY_CURRENT_USER\Software\CmdRegOps]
+@="a \\ q"
+"dw"=dword:0000002a
+"bin"=hex:00,01,02,03,04,05,06,07,08,09,0a,0b,0c,0d,0e,0f,10,11,12,13,14,15,16,\
+  17,18,19,1a,1b,1c,1d,1e,1f,20,21,22,23,24,25,26,27,28,29,2a,2b,2c,2d,2e,2f,\
+  30,31,32,33,34,35
+"mu"=hex(7):6f,00,6e,00,65,00,00,00,74,00,77,00,6f,00,00,00,00,00
+"no"=hex(0):00,00
+
+[HKEY_CURRENT_USER\Software\CmdRegOps\Asub]
+@=""
+
+[HKEY_CURRENT_USER\Software\CmdRegOps\Zsub]
+
+[HKEY_CURRENT_USER\Software\CmdRegOps\Zsub\deep]
+"d"="1"
+
+File t.reg already exists. Overwrite (Yes/No)?The operation was canceled by the user.
+The operation completed successfully.
+ERROR: The system was unable to find the specified registry key or value.
+ERROR: Unable to write to the file. There may be a disk or file system error.
+ERROR: Invalid syntax.
+Type "REG EXPORT /?" for usage.
+--- IMPORT
+The operation completed successfully.
+The operation completed successfully.
+
+HKEY_CURRENT_USER\Software\CmdRegOps
+    (Default)    REG_SZ    a \ q
+    dw    REG_DWORD    0x2a
+    mu    REG_MULTI_SZ    one\0two
+    no    REG_NONE    0000
+    new    REG_SZ    v
+    ex    REG_EXPAND_SZ    %P%
+
+HKEY_CURRENT_USER\Software\CmdRegOps\Asub
+    (Default)    REG_SZ    
+
+ERROR: The specified file is not a registry file. You can import only registry files.
+ERROR: Error opening the file. There may be a disk or file system error.
+el=1
+--- COPY
+The operation completed successfully.
+The operation completed successfully.
+ERROR: The registry entry cannot be copied onto itself.
+Type "REG COPY /?" for usage.
+ERROR: The system was unable to find the specified registry key or value.
+--- COMPARE
+
+Result Compared:  Identical
+The operation completed successfully.
+el=0
+< Value: HKEY_CURRENT_USER\Software\CmdRegOps  dw REG_DWORD 0x2a
+> Value: HKEY_CURRENT_USER\Software\CmdRegOps2  dw REG_SZ 42
+< Value: HKEY_CURRENT_USER\Software\CmdRegOps  onlya REG_SZ 5
+> Key: HKEY_CURRENT_USER\Software\CmdRegOps2\subb
+
+Result Compared:  Different
+The operation completed successfully.
+el=2
+= Value: HKEY_CURRENT_USER\Software\CmdRegOps  (Default) REG_SZ a \ q
+< Value: HKEY_CURRENT_USER\Software\CmdRegOps  dw REG_DWORD 0x2a
+> Value: HKEY_CURRENT_USER\Software\CmdRegOps2  dw REG_SZ 42
+= Value: HKEY_CURRENT_USER\Software\CmdRegOps  mu REG_MULTI_SZ one\0two
+= Value: HKEY_CURRENT_USER\Software\CmdRegOps  no REG_NONE 0000
+= Value: HKEY_CURRENT_USER\Software\CmdRegOps  new REG_SZ v
+= Value: HKEY_CURRENT_USER\Software\CmdRegOps  ex REG_EXPAND_SZ %P%
+< Value: HKEY_CURRENT_USER\Software\CmdRegOps  onlya REG_SZ 5
+= Key: HKEY_CURRENT_USER\Software\CmdRegOps\Asub
+= Value: HKEY_CURRENT_USER\Software\CmdRegOps\Asub  (Default) REG_SZ 
+> Key: HKEY_CURRENT_USER\Software\CmdRegOps2\subb
+
+Result Compared:  Different
+The operation completed successfully.
+= Value: HKEY_CURRENT_USER\Software\CmdRegOps  (Default) REG_SZ a \ q
+= Value: HKEY_CURRENT_USER\Software\CmdRegOps  mu REG_MULTI_SZ one\0two
+= Value: HKEY_CURRENT_USER\Software\CmdRegOps  no REG_NONE 0000
+= Value: HKEY_CURRENT_USER\Software\CmdRegOps  new REG_SZ v
+= Value: HKEY_CURRENT_USER\Software\CmdRegOps  ex REG_EXPAND_SZ %P%
+
+Result Compared:  Different
+The operation completed successfully.
+
+Result Compared:  Different
+The operation completed successfully.
+
+Result Compared:  Identical
+The operation completed successfully.
+el=0
+ERROR: The system was unable to find the specified registry key or value.
+ERROR: The registry entry is being compared with itself.
+ERROR: Invalid syntax.
+Type "REG COMPARE /?" for usage.
+el=1
+--- hive files
+ERROR: The system was unable to find the specified registry key or value.
+ERROR: Invalid syntax.
+Type "REG SAVE /?" for usage.
+ERROR: The root key must be HKLM or HKU for LOAD/UNLOAD.
+Type "REG LOAD /?" for usage.
+ERROR: The root key must be HKLM or HKU for LOAD/UNLOAD.
+Type "REG UNLOAD /?" for usage.
+ERROR: This operation can only be performed on subkeys of HKLM\Software.
+Type "REG FLAGS /?" for usage.

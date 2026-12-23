@@ -4,6 +4,7 @@
 mod console;
 mod desktop;
 mod dosattrib;
+mod download;
 mod drives;
 mod formatting;
 #[cfg(not(windows))]

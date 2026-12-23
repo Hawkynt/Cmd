@@ -1,0 +1,276 @@
+Input Length = 64
+Output Length = 47
+CertUtil: -decode command completed successfully.
+--- digests
+MD2 hash of abc.txt:
+da853b0d3f88d99b30283a69e6ded6bb
+CertUtil: -hashfile command completed successfully.
+MD4 hash of abc.txt:
+a448017aaf21d8525fc10ae87aa6729d
+CertUtil: -hashfile command completed successfully.
+CertUtil: -hashfile command FAILED: 0x800703ee (WIN32: 1006 ERROR_FILE_INVALID)
+CertUtil: The volume for a file has been externally altered so that the opened file is no longer valid.
+el=-2147023890
+--- Base64 that is none, and short Base64
+DecodeFile returned The data is invalid. 0x8007000d (WIN32: 13 ERROR_INVALID_DATA)
+CertUtil: -decode command FAILED: 0x8007000d (WIN32: 13 ERROR_INVALID_DATA)
+CertUtil: The data is invalid.
+el=-2147024883
+DecodeFile returned The data is invalid. 0x8007000d (WIN32: 13 ERROR_INVALID_DATA)
+CertUtil: -decode command FAILED: 0x8007000d (WIN32: 13 ERROR_INVALID_DATA)
+CertUtil: The data is invalid.
+el=-2147024883
+Input Length = 6
+Output Length = 4
+CertUtil: -decode command completed successfully.
+ABCD
+DecodeFile returned The data is invalid. 0x8007000d (WIN32: 13 ERROR_INVALID_DATA)
+CertUtil: -encode command FAILED: 0x8007000d (WIN32: 13 ERROR_INVALID_DATA)
+CertUtil: The data is invalid.
+el=-2147024883
+DecodeFile returned The system cannot find the file specified. 0x80070002 (WIN32: 2 ERROR_FILE_NOT_FOUND)
+CertUtil: -encode command FAILED: 0x80070002 (WIN32: 2 ERROR_FILE_NOT_FOUND)
+CertUtil: The system cannot find the file specified.
+el=-2147024894
+DecodeFile returned The system cannot find the file specified. 0x80070002 (WIN32: 2 ERROR_FILE_NOT_FOUND)
+CertUtil: -decode command FAILED: 0x80070002 (WIN32: 2 ERROR_FILE_NOT_FOUND)
+CertUtil: The system cannot find the file specified.
+el=-2147024894
+--- arguments
+>> -decode
+el=1
+Expected at least 2 args, received 0
+CertUtil: Missing argument
+>> -decode in.b64
+el=1
+Expected at least 2 args, received 1
+CertUtil: Missing argument
+>> -encode a b c
+el=1
+Expected no more than 2 args, received 3
+CertUtil: Too many arguments
+>> -hashfile
+el=1
+Expected at least 1 args, received 0
+CertUtil: Missing argument
+>> -hashfile a b c
+el=1
+Expected no more than 2 args, received 3
+CertUtil: Too many arguments
+>> -encodehex in.bin
+el=1
+Expected at least 2 args, received 1
+CertUtil: Missing argument
+>> -decodehex a b c d
+el=-2147024809
+CertUtil: -decodehex command FAILED: 0x80070057 (WIN32: 87 ERROR_INVALID_PARAMETER)
+CertUtil: The parameter is incorrect.
+>> -bogus
+el=1
+CertUtil: Unknown arg: -bogus
+>> -encode -bogus in.bin x.txt
+el=1
+CertUtil: Unknown arg: -bogus
+CertUtil: -dump command FAILED: 0x80070002 (WIN32: 2 ERROR_FILE_NOT_FOUND)
+CertUtil: The system cannot find the file specified.
+el=-2147024894
+CertUtil: -dump command completed successfully.
+el=0
+--- hexadecimal
+Input Length = 47
+Output Length = 221
+CertUtil: -encodehex command completed successfully.
+0000	00 01 02 03 04 05 06 07  08 09 0a 0b 0c 0d 0e 0f   ................
+0010	10 11 12 13 14 15 16 17  18 19 1a 1b 1c 1d 1e 1f   ................
+0020	20 41 42 43 44 45 46 7e  7f 80 81 82 ff 7c 7c       ABCDEF~.....||
+Input Length = 47
+EncodeToFile returned The file exists. 0x80070050 (WIN32: 80 ERROR_FILE_EXISTS)
+CertUtil: -encodehex command FAILED: 0x80070050 (WIN32: 80 ERROR_FILE_EXISTS)
+CertUtil: The file exists.
+el=-2147024816
+type 0
+Input Length = 47
+Output Length = 122
+CertUtil: -encodehex command completed successfully.
+-----BEGIN CERTIFICATE-----
+AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gQUJDREVGfn+AgYL/fHw=
+-----END CERTIFICATE-----
+
+type 1
+Input Length = 47
+Output Length = 66
+CertUtil: -encodehex command completed successfully.
+AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gQUJDREVGfn+AgYL/fHw=
+
+type 2
+Input Length = 47
+Output Length = 47
+CertUtil: -encodehex command completed successfully.
+
+type 3
+Input Length = 47
+Output Length = 146
+CertUtil: -encodehex command completed successfully.
+-----BEGIN NEW CERTIFICATE REQUEST-----
+AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gQUJDREVGfn+AgYL/fHw=
+-----END NEW CERTIFICATE REQUEST-----
+
+type 4
+Input Length = 47
+Output Length = 147
+CertUtil: -encodehex command completed successfully.
+00 01 02 03 04 05 06 07  08 09 0a 0b 0c 0d 0e 0f
+10 11 12 13 14 15 16 17  18 19 1a 1b 1c 1d 1e 1f
+20 41 42 43 44 45 46 7e  7f 80 81 82 ff 7c 7c
+
+type 5
+Input Length = 47
+Output Length = 206
+CertUtil: -encodehex command completed successfully.
+00 01 02 03 04 05 06 07  08 09 0a 0b 0c 0d 0e 0f   ................
+10 11 12 13 14 15 16 17  18 19 1a 1b 1c 1d 1e 1f   ................
+20 41 42 43 44 45 46 7e  7f 80 81 82 ff 7c 7c       ABCDEF~.....||
+
+type 6
+Input Length = 47
+Output Length = 66
+CertUtil: -encodehex command completed successfully.
+AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gQUJDREVGfn+AgYL/fHw=
+
+type 7
+Input Length = 47
+Output Length = 66
+CertUtil: -encodehex command completed successfully.
+AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gQUJDREVGfn+AgYL/fHw=
+
+type 8
+Input Length = 47
+Output Length = 147
+CertUtil: -encodehex command completed successfully.
+00 01 02 03 04 05 06 07  08 09 0a 0b 0c 0d 0e 0f
+10 11 12 13 14 15 16 17  18 19 1a 1b 1c 1d 1e 1f
+20 41 42 43 44 45 46 7e  7f 80 81 82 ff 7c 7c
+
+type 9
+Input Length = 47
+Output Length = 116
+CertUtil: -encodehex command completed successfully.
+-----BEGIN X509 CRL-----
+AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gQUJDREVGfn+AgYL/fHw=
+-----END X509 CRL-----
+
+type 10
+Input Length = 47
+Output Length = 162
+CertUtil: -encodehex command completed successfully.
+0000	00 01 02 03 04 05 06 07  08 09 0a 0b 0c 0d 0e 0f
+0010	10 11 12 13 14 15 16 17  18 19 1a 1b 1c 1d 1e 1f
+0020	20 41 42 43 44 45 46 7e  7f 80 81 82 ff 7c 7c
+
+type 11
+Input Length = 47
+Output Length = 221
+CertUtil: -encodehex command completed successfully.
+0000	00 01 02 03 04 05 06 07  08 09 0a 0b 0c 0d 0e 0f   ................
+0010	10 11 12 13 14 15 16 17  18 19 1a 1b 1c 1d 1e 1f   ................
+0020	20 41 42 43 44 45 46 7e  7f 80 81 82 ff 7c 7c       ABCDEF~.....||
+
+type 12
+Input Length = 47
+Output Length = 96
+CertUtil: -encodehex command completed successfully.
+000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f204142434445467e7f808182ff7c7c
+
+type 13
+Input Length = 47
+Output Length = 65
+CertUtil: -encodehex command completed successfully.
+AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gQUJDREVGfn-AgYL_fHw
+
+type 0x40000004
+Input Length = 47
+Output Length = 140
+CertUtil: -encodehex command completed successfully.
+00 01 02 03 04 05 06 07 08 09 0a 0b 0c 0d 0e 0f 10 11 12 13 14 15 16 17 18 19 1a 1b 1c 1d 1e 1f 20 41 42 43 44 45 46 7e 7f 80 81 82 ff 7c 7c
+type 0x40000001
+Input Length = 47
+Output Length = 64
+CertUtil: -encodehex command completed successfully.
+AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gQUJDREVGfn+AgYL/fHw=
+type 0x4000000c
+Input Length = 47
+Output Length = 94
+CertUtil: -encodehex command completed successfully.
+000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f204142434445467e7f808182ff7c7c
+type 0x8000000c
+Input Length = 47
+Output Length = 95
+CertUtil: -encodehex command completed successfully.
+000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f204142434445467e7f808182ff7c7c
+
+Input Length = 47
+EncodeToFile returned The parameter is incorrect. 0x80070057 (WIN32: 87 ERROR_INVALID_PARAMETER)
+CertUtil: -encodehex command FAILED: 0x80070057 (WIN32: 87 ERROR_INVALID_PARAMETER)
+CertUtil: The parameter is incorrect.
+el=-2147024809
+CertUtil: -encodehex command FAILED: 0x80070057 (WIN32: 87 ERROR_INVALID_PARAMETER)
+CertUtil: The parameter is incorrect.
+el=-2147024809
+Input Length = 47
+EncodeToFile returned The system cannot find the path specified. 0x80070003 (WIN32: 3 ERROR_PATH_NOT_FOUND)
+CertUtil: -encodehex command FAILED: 0x80070003 (WIN32: 3 ERROR_PATH_NOT_FOUND)
+CertUtil: The system cannot find the path specified.
+el=-2147024893
+--- and back
+Input Length = 147
+Output Length = 47
+CertUtil: -decodehex command completed successfully.
+the same
+Input Length = 206
+Output Length = 47
+CertUtil: -decodehex command completed successfully.
+the same
+Input Length = 147
+Output Length = 47
+CertUtil: -decodehex command completed successfully.
+the same
+Input Length = 162
+Output Length = 47
+CertUtil: -decodehex command completed successfully.
+the same
+Input Length = 221
+Output Length = 47
+CertUtil: -decodehex command completed successfully.
+the same
+Input Length = 96
+Output Length = 47
+CertUtil: -decodehex command completed successfully.
+the same
+Input Length = 140
+Output Length = 47
+CertUtil: -decodehex command completed successfully.
+the same
+CertUtil: -decodehex command FAILED: 0x8007000d (WIN32: 13 ERROR_INVALID_DATA)
+CertUtil: The data is invalid.
+el=-2147024883
+DecodeFile returned The system cannot find the file specified. 0x80070002 (WIN32: 2 ERROR_FILE_NOT_FOUND)
+CertUtil: -decodehex command FAILED: 0x80070002 (WIN32: 2 ERROR_FILE_NOT_FOUND)
+CertUtil: The system cannot find the file specified.
+el=-2147024894
+--- downloads
+****  Online  ****
+
+
+CertUtil: -URLCache command FAILED: 0x80070032 (WIN32: 50 ERROR_NOT_SUPPORTED)
+CertUtil: The request is not supported.
+el=-2147024846
+****  Online  ****
+
+
+CertUtil: -URLCache command FAILED: 0x80072efd (WinHttp: 12029 ERROR_WINHTTP_CANNOT_CONNECT)
+CertUtil: A connection with the server could not be established
+el=-2147012867
+WinHttp Cache entries deleted: 0
+
+CertUtil: -URLCache command completed successfully.
+el=0
