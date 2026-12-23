@@ -216,7 +216,8 @@ fn ipv4_addresses() -> Vec<(String, Ipv4Addr, u8)> {
     Vec::new()
 }
 
-fn host_name() -> String {
+/// The computer's name; empty when nothing tells it.
+pub fn host_name() -> String {
     std::fs::read_to_string("/proc/sys/kernel/hostname")
         .or_else(|_| std::fs::read_to_string("/etc/hostname"))
         .map(|s| s.trim().to_string())

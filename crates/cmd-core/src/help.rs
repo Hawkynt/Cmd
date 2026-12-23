@@ -761,8 +761,22 @@ static USAGES: &[Usage] = &[
     Usage {
         names: &["SETX"],
         summary: "Saves an environment variable for later sessions.",
-        syntax: &["SETX variable value [/M]"],
-        entries: &[("/M", "Saves it for all users.")],
+        syntax: &[
+            "SETX variable value [/M]",
+            "SETX variable /K key\\valuename [/M]",
+            "SETX variable /F file { /A row,column | /R row,column string } [/D characters] [/M]",
+            "SETX /F file /X [/D characters]",
+        ],
+        entries: &[
+            ("/M", "Saves it for all users."),
+            ("/K", "Takes the value from the registry (HKLM or HKCU)."),
+            ("/F", "Takes a word of a text file."),
+            ("/A", "The word's line and place, both counted from 0."),
+            ("/R", "The same, counted from the first word equal to string."),
+            ("/X", "Lists the file's words with their places."),
+            ("/D", "More characters that part words, besides blanks and tabs."),
+            ("/S system", "Only this computer can be named."),
+        ],
     },
     Usage {
         names: &["SHARE"],

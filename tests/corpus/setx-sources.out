@@ -1,0 +1,95 @@
+--- from the registry
+
+Extracted value: "C:\data".
+SUCCESS: Specified value was saved.
+el=0
+
+Extracted value: "42".
+SUCCESS: Specified value was saved.
+el=0
+
+Extracted value: "%SystemRoot%\x".
+SUCCESS: Specified value was saved.
+el=0
+
+Extracted value: "a;b".
+SUCCESS: Specified value was saved.
+el=0
+ERROR: Only REG_DWORD, REG_EXPAND_SZ, REG_SZ, REG_MULTI_SZ are supported.
+el=1
+ERROR: The system cannot find the path specified.
+el=1
+
+Extracted value: "dflt".
+SUCCESS: Specified value was saved.
+ERROR: Invalid Hive specified. Valid values are HKEY_LOCAL_MACHINE(or HKLM) or HKEY_CURRENT_USER(or HKCU).
+ERROR: Invalid syntax. Value expected for '/k'.
+Type "SETX /?" for usage.
+ERROR: The environmental variable name must be specified.
+ERROR: Invalid syntax.
+Type "SETX /?" for usage.
+--- from a file
+
+(0,0 name)(0,1 value)
+(1,0 port)(1,1 8080)
+
+(3,0 a,b;c=d)(3,1 tab)(3,2 two)(3,3 spaces)
+(4,0 lead)(4,1 port)(4,2 99)
+
+(0,0 name)(0,1 value)
+(1,0 port)(1,1 8080)
+
+(3,0 a)(3,1 b)(3,2 c=d)(3,3 tab)(3,4 two)(3,5 spaces)
+(4,0 lead)(4,1 port)(4,2 99)
+
+Extracted value: 8080.
+
+SUCCESS: Specified value was saved.
+
+Extracted value: 8080.
+
+SUCCESS: Specified value was saved.
+
+Extracted value: value.
+
+SUCCESS: Specified value was saved.
+
+Extracted value: b;c=d.
+
+SUCCESS: Specified value was saved.
+ERROR: Coordinates (0,1) do not exist or specified text not found.
+el=1
+ERROR: Coordinates (2,0) do not exist.
+ERROR: Invalid characters used as coordinates "x,y".
+ERROR: Invalid Coordinates Specified.
+ERROR: Absolute coordinates cannot be negative.
+ERROR: Cannot open text file "nofile.txt".
+ERROR: Invalid syntax.
+Type "SETX /?" for usage.
+ERROR: Invalid syntax.
+Type "SETX /?" for usage.
+el=1
+--- computers and words
+
+SUCCESS: Specified value was saved.
+
+WARNING: User credentials cannot be used for local connections.
+
+SUCCESS: Specified value was saved.
+ERROR: Invalid syntax. Username specified without specifying system name.
+ERROR: Invalid syntax. Default option is not allowed more than '2' time(s).
+Type "SETX /?" for usage.
+
+SUCCESS: Specified value was saved.
+--- what was saved
+    ZXHome    REG_SZ    C:\data
+    ZXNum    REG_SZ    42
+    ZXEx    REG_EXPAND_SZ    %SystemRoot%\x
+    ZXMu    REG_SZ    a;b
+    ZXdef    REG_SZ    dflt
+    ZXport    REG_SZ    8080
+    ZXrel    REG_SZ    8080
+    ZXback    REG_SZ    value
+    ZXdel    REG_SZ    b;c=d
+    ZXloc    REG_SZ    2
+    ZXpct    REG_EXPAND_SZ    %CMD_NONE%x

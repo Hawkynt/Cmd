@@ -133,3 +133,17 @@ fn certutil_downloads_from_a_local_server() {
          CertUtil: Not found (404).\n"
     );
 }
+
+// Given an environment without COMPUTERNAME, as Unix systems have it, when a session starts, then
+// the variable is the computer's name, also where there is no /etc/hostname (macOS).
+#[test]
+fn computername_is_filled_in_on_every_system() {
+    let run = |line: &str| {
+        let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_cmd"));
+        let out = cmd.args(["/d", "/c", line]).env_remove("COMPUTERNAME").output().unwrap();
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    let name = run("echo %COMPUTERNAME%");
+    assert!(!name.is_empty() && name != "%COMPUTERNAME%", "{name}");
+    assert_eq!(name.to_lowercase(), run("hostname").to_lowercase());
+}
