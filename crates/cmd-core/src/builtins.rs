@@ -722,7 +722,11 @@ impl<H: Host> Interpreter<H> {
                             let nl = self.host.newline();
                             self.write(&io.stderr, format!("{nl}{}{nl}{nl}{nl}", winpath::file_name(&p)).as_bytes());
                         }
-                        self.write(&io.stdout, &data);
+                        // UTF-16 text behind its mark is shown as text (recorded).
+                        match data.strip_prefix(&[0xff, 0xfe]) {
+                            Some(wide) => self.write(&io.stdout, crate::interp::decode_utf16(wide).as_bytes()),
+                            None => self.write(&io.stdout, &data),
+                        }
                     }
                     Err(_) => {
                         let msg = if self.host.metadata(&p).is_some_and(|m| m.is_dir) {
