@@ -815,11 +815,17 @@ static USAGES: &[Usage] = &[
     Usage {
         names: &["TASKLIST"],
         summary: "Lists the running processes.",
-        syntax: &["TASKLIST [/FO TABLE | LIST | CSV] [/NH] [/FI filter]"],
+        syntax: &["TASKLIST [/V | /SVC | /M [module]] [/FO TABLE | LIST | CSV] [/NH]", "         [/FI filter]..."],
         entries: &[
             ("/FO", "The output format."),
             ("/NH", "Leaves out the column headers."),
-            ("/FI", "\"IMAGENAME eq name\", \"PID eq n\" (or ne)."),
+            ("/V", "Adds status, user name, CPU time and window title."),
+            ("/SVC", "Shows the services in each process."),
+            ("/M", "Shows the loaded modules, or who uses the one given."),
+            ("/FI", "Shows only what matches: \"IMAGENAME eq name\"; also"),
+            ("", "SESSIONNAME, STATUS, USERNAME, WINDOWTITLE, SERVICES,"),
+            ("", "MODULES (eq, ne) and PID, SESSION, MEMUSAGE, CPUTIME"),
+            ("", "(eq, ne, gt, lt, ge, le). A trailing * matches any rest."),
         ],
     },
     Usage {
