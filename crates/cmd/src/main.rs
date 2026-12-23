@@ -380,8 +380,12 @@ fn initial_environment(drives: &DriveMap) -> Environment {
     if let Some(u) = user {
         defaults.push(("USERNAME", u));
     }
-    if let Ok(host) = std::fs::read_to_string("/etc/hostname") {
-        defaults.push(("COMPUTERNAME", host.trim().to_uppercase()));
+    if env.get("COMPUTERNAME").is_none() {
+        // macOS has no /etc/hostname; this asks the system there.
+        let host = sysinfo::host_name();
+        if !host.is_empty() {
+            defaults.push(("COMPUTERNAME", host.to_uppercase()));
+        }
     }
     for (k, v) in defaults {
         if env.get(k).is_none() {

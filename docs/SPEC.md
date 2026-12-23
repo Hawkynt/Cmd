@@ -474,8 +474,8 @@ other dialect the name falls through to program lookup like any unknown command.
   case-insensitively, so `CALL Lib\Helper.BAT` finds `lib/helper.bat`.
 - **Environment.** `PATH` is shown in Windows form (`Z:\usr\bin;…`) and handed back to programs in
   Unix form. Missing Windows variables are filled in: `COMSPEC`, `PATHEXT`, `PROMPT`,
-  `TEMP`/`TMP`, `USERPROFILE` (`C:\`), `HOMEDRIVE`/`HOMEPATH` (`C:`/`\`), `USERNAME`, `COMPUTERNAME`,
-  and `OS` as `uname -s` names the system (`Linux`, `Darwin`, `FreeBSD`). Deliberate: a script that
+  `TEMP`/`TMP`, `USERPROFILE` (`C:\`), `HOMEDRIVE`/`HOMEPATH` (`C:`/`\`), `USERNAME`, `COMPUTERNAME` (`HOSTNAME`'s
+  name in upper case), and `OS` as `uname -s` names the system (`Linux`, `Darwin`, `FreeBSD`). Deliberate: a script that
   tests `"%OS%"=="Windows_NT"` takes its non-NT branch.
 - **Back to the calling shell.** On Windows a batch file runs inside the calling cmd.exe, so what it
   `SET`s and where it `CD`s stays after it ends. A Unix shell gets the same with
