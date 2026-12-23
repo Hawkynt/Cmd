@@ -20,6 +20,7 @@ pub mod interp;
 pub mod parse;
 pub mod registry;
 pub mod render;
+pub mod sid;
 pub mod startup;
 pub mod winpath;
 

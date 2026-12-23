@@ -1,4 +1,4 @@
-//! `HOSTNAME`, `WHOAMI`, `IPCONFIG` and `NETSTAT` (cmd), in cmd.exe's layout.
+//! `HOSTNAME`, `IPCONFIG` and `NETSTAT` (cmd), in cmd.exe's layout.
 
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr};
@@ -17,23 +17,6 @@ pub fn hostname<H: Host>(me: &mut Interpreter<H>, _rest: &str, io: &Io) -> Flow 
         .or_else(|| me.env.get("COMPUTERNAME").map(str::to_string))
         .unwrap_or_default();
     me.outln(io, &name);
-    done(me, 0)
-}
-
-pub fn whoami<H: Host>(me: &mut Interpreter<H>, rest: &str, io: &Io) -> Flow {
-    if !rest.trim().is_empty() {
-        me.errln(io, &format!("ERROR: Invalid argument/option - '{}'.", rest.trim()));
-        me.errln(io, "Type \"WHOAMI /?\" for usage.");
-        return done(me, 1);
-    }
-    let computer = me
-        .env
-        .get("COMPUTERNAME")
-        .map(str::to_string)
-        .or_else(|| me.host.network().map(|n| n.host_name))
-        .unwrap_or_default();
-    let user = me.env.get("USERNAME").unwrap_or("").to_string();
-    me.outln(io, &format!("{}\\{}", computer.to_lowercase(), user.to_lowercase()));
     done(me, 0)
 }
 
