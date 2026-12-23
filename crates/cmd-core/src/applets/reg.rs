@@ -1,29 +1,31 @@
-//! `REG QUERY|ADD|DELETE` and `SETX` (cmd only), on the registry the host keeps (spec §7). `SETX`
-//! writes `HKCU\Environment`, which later sessions start with. Texts, streams and ERRORLEVELs
-//! recorded from Windows' `reg.exe` and `setx.exe`.
+//! `REG QUERY|ADD|DELETE` (cmd only), on the registry the host keeps (spec §7). Texts, streams and
+//! ERRORLEVELs recorded from Windows' `reg.exe`.
 
 use super::{ask_yes_no, done};
 use crate::argv::split_program_args;
 use crate::host::Host;
 use crate::interp::{Flow, Interpreter, Io};
-use crate::registry::{Data, Key, KeyPath, Registry, USER_ENVIRONMENT};
+use crate::registry::{Data, Key, KeyPath, Registry};
 
 const DONE: &str = "The operation completed successfully.";
 const MISSING: &str = "ERROR: The system was unable to find the specified registry key or value.";
-/// Where `SETX /M` keeps the machine's variables (the user's: [`USER_ENVIRONMENT`]).
-const MACHINE_ENVIRONMENT: &str = "HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment";
 
 /// The saved registry, or an empty one.
 pub fn load<H: Host>(me: &Interpreter<H>) -> Registry {
     me.host.registry_load().map(|t| Registry::from_reg(&t)).unwrap_or_default()
 }
 
-fn save<H: Host>(me: &mut Interpreter<H>, io: &Io, registry: &Registry) -> bool {
-    if me.host.registry_save(&registry.to_reg()).is_err() {
+/// Keeps the registry; false when the host cannot.
+pub fn save<H: Host>(me: &mut Interpreter<H>, registry: &Registry) -> bool {
+    me.host.registry_save(&registry.to_reg()).is_ok()
+}
+
+fn save_or_complain<H: Host>(me: &mut Interpreter<H>, io: &Io, registry: &Registry) -> bool {
+    let saved = save(me, registry);
+    if !saved {
         me.errln(io, "ERROR: Access is denied.");
-        return false;
     }
-    true
+    saved
 }
 
 /// The switches of a REG operation: `/v name`, `/ve`, `/t`, `/d`, `/s` (a separator for ADD, a
@@ -169,7 +171,7 @@ fn add<H: Host>(me: &mut Interpreter<H>, io: &Io, path: &KeyPath, sw: &Switches,
         }
     }
     registry.create_key(path).0.set_value(&name, data);
-    if !save(me, io, &registry) {
+    if !save_or_complain(me, io, &registry) {
         return done(me, 1);
     }
     me.outln(io, DONE);
@@ -212,7 +214,7 @@ fn delete<H: Host>(me: &mut Interpreter<H>, io: &Io, path: &KeyPath, sw: &Switch
         }
         registry.remove_key(path);
     }
-    if !save(me, io, &registry) {
+    if !save_or_complain(me, io, &registry) {
         return done(me, 1);
     }
     me.outln(io, DONE);
@@ -228,32 +230,4 @@ fn ask_yes_no_words<H: Host>(me: &mut Interpreter<H>, io: &Io, question: &str) -
     let answer = me.read_line(io).unwrap_or_default();
     me.outln(io, "");
     answer.trim_start().starts_with(['y', 'Y'])
-}
-
-/// `SETX name value [/M]`: saves a variable for later sessions; the current one keeps its own.
-pub fn setx<H: Host>(me: &mut Interpreter<H>, rest: &str, io: &Io) -> Flow {
-    let mut machine = false;
-    let mut words = Vec::new();
-    for arg in split_program_args(rest) {
-        if arg.eq_ignore_ascii_case("/m") {
-            machine = true;
-        } else {
-            words.push(arg);
-        }
-    }
-    let [name, value] = words.as_slice() else {
-        me.errln(io, "ERROR: Invalid syntax.");
-        me.errln(io, "Type \"SETX /?\" for usage.");
-        return done(me, 1);
-    };
-    let path = KeyPath::parse(if machine { MACHINE_ENVIRONMENT } else { USER_ENVIRONMENT }).expect("a valid key");
-    let data = if value.contains('%') { Data::ExpandSz(value.clone()) } else { Data::Sz(value.clone()) };
-    let mut registry = load(me);
-    registry.create_key(&path).0.set_value(name, data);
-    if !save(me, io, &registry) {
-        return done(me, 1);
-    }
-    me.outln(io, "");
-    me.outln(io, "SUCCESS: Specified value was saved.");
-    done(me, 0)
 }

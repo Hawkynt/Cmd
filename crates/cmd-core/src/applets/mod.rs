@@ -20,6 +20,7 @@ mod reg;
 mod replace;
 mod resident;
 mod robocopy;
+mod setx;
 mod sort;
 mod sys;
 mod taskkill;
@@ -92,7 +93,7 @@ pub fn lookup<H: Host>(name: &str, dialect: Dialect) -> Option<Applet<H>> {
             "taskkill" => Some(taskkill::taskkill),
             "forfiles" => Some(forfiles::forfiles),
             "clip" => Some(console::clip),
-            "setx" => Some(reg::setx),
+            "setx" => Some(setx::setx),
             "reg" => Some(reg::reg),
             "certutil" => Some(certutil::certutil),
             _ => None,
