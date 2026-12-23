@@ -1,0 +1,61 @@
+--- column
+z
+yya
+xxb
+wwc
+--- reversed
+wwc
+xxb
+yya
+z
+--- beyond every line
+wwc
+xxb
+yya
+z
+--- equal keys
+3
+0x
+1X
+1x
+2x
+2x
+1X
+1x
+0x
+3
+--- input
+z
+yya
+xxb
+wwc
+wwc
+xxb
+yya
+z
+--- output file
+el=0
+z
+yya
+xxb
+wwc
+--- case and duplicates
+a
+dup
+a
+dup
+dup
+Dup
+--- errors
+Sort position must be greater than zero.
+
+el=1
+Sort position must be greater than zero.
+
+Invalid switch.
+
+Input file specified two times.
+
+nofile.txtThe system cannot find the file specified.
+el=1
+nodir\x.txtThe system cannot find the path specified.

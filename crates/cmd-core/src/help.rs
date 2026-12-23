@@ -757,8 +757,14 @@ static USAGES: &[Usage] = &[
     Usage {
         names: &["SORT"],
         summary: "Sorts its input or a file and writes the result.",
-        syntax: &["SORT [/R] [[drive:][path]filename]"],
-        entries: &[("/R", "Sorts in reverse order.")],
+        syntax: &["SORT [/R] [/+n] [/C] [/UNIQUE] [[drive:][path]filename] [/O [drive:][path]filename]"],
+        entries: &[
+            ("/R", "Sorts in reverse order."),
+            ("/+n", "Compares the lines from their n-th character on."),
+            ("/C", "Tells small from capital letters."),
+            ("/UNIQUE", "Writes equal lines once."),
+            ("/O", "Writes the result to a file, which may be the one read."),
+        ],
     },
     Usage {
         names: &["SUBST"],
