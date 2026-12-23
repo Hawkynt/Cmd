@@ -212,6 +212,14 @@ pub trait Mounter {
     fn detach(&self, device: &Path) -> bool {
         self.unmount(device)
     }
+    /// Whether a device is still there.
+    fn present(&self, device: &Path) -> bool {
+        device.exists()
+    }
+    /// The device of the EFI system partition.
+    fn system_partition(&self) -> Option<PathBuf> {
+        None
+    }
 }
 
 /// A host without removable media.
@@ -270,6 +278,21 @@ impl Mounter for System {
         let _ = self.unmount(device);
         udisksctl(&["loop-delete", "-b", &device.to_string_lossy()]).is_some()
     }
+    fn system_partition(&self) -> Option<PathBuf> {
+        let out = Command::new("lsblk").args(["-nrpo", "NAME,PARTTYPE"]).output().ok()?;
+        parse_system_partition(&String::from_utf8_lossy(&out.stdout))
+    }
+}
+
+/// The partition type GUID of an EFI system partition (UEFI Specification, *GPT Partition Entry*).
+const EFI_SYSTEM_PARTITION: &str = "c12a7328-f81f-11d2-ba4b-00a0c93ec93b";
+
+/// The first EFI system partition in `lsblk -nrpo NAME,PARTTYPE`.
+fn parse_system_partition(text: &str) -> Option<PathBuf> {
+    text.lines().find_map(|line| {
+        let (device, kind) = line.split_once(' ')?;
+        kind.trim().eq_ignore_ascii_case(EFI_SYSTEM_PARTITION).then(|| device.into())
+    })
 }
 
 /// Looks for media on this host. Windows has real drive letters, so it finds none.
@@ -385,6 +408,14 @@ mod tests {
         assert_eq!(media.portable, Some(Medium::mounted("/dev/disk4s1", "/Volumes/NO NAME")));
         assert_eq!(media.optical, Some(Medium::mounted("/dev/disk5", "/Volumes/Install")));
         assert_eq!(media.floppy, None);
+    }
+
+    #[test]
+    fn the_efi_system_partition_is_known_by_its_type() {
+        let text = "/dev/sda \n/dev/sda1 0fc63daf-8483-4772-8e79-3d69d8477de4\n\
+                    /dev/sda2 C12A7328-F81F-11D2-BA4B-00A0C93EC93B\n/dev/sr0 \n";
+        assert_eq!(parse_system_partition(text), Some("/dev/sda2".into()));
+        assert_eq!(parse_system_partition("/dev/sda \n"), None);
     }
 
     #[test]

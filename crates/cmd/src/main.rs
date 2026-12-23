@@ -251,7 +251,10 @@ fn run() -> i32 {
     let drives = DriveMap::new(home.as_deref(), &media, std::env::var("CMD_DRIVES").ok().as_deref(), mounter);
     let cwd = std::env::current_dir().map(|p| drives.to_windows(&p)).unwrap_or_else(|_| "Z:\\".into());
     let env = initial_environment(&drives);
-    let host = OsHost::new(drives);
+    let mut host = OsHost::new(drives);
+    if let Some(registry) = saved_registry() {
+        cmd_core::Host::set_automount(&mut host, cmd_core::registry::automount(&registry));
+    }
     let mut interp = Interpreter::new(host, env, &cwd, options);
 
     match mode {
@@ -389,8 +392,7 @@ fn initial_environment(drives: &DriveMap) -> Environment {
     }
     // What SETX saved reaches a new session, as a new process on Windows gets it from the
     // registry; what the inherited environment already has wins, so a child keeps its parent's.
-    if let Some(text) = os_host::registry_file().and_then(|f| std::fs::read_to_string(f).ok()) {
-        let registry = cmd_core::registry::Registry::from_reg(&text);
+    if let Some(registry) = saved_registry() {
         let saved = cmd_core::registry::saved_environment(&registry, |n| env.get(n).map(str::to_string));
         for (k, v) in saved {
             if env.get(&k).is_none() {
@@ -399,6 +401,12 @@ fn initial_environment(drives: &DriveMap) -> Environment {
         }
     }
     env
+}
+
+/// The registry earlier sessions left.
+fn saved_registry() -> Option<cmd_core::registry::Registry> {
+    let text = std::fs::read_to_string(os_host::registry_file()?).ok()?;
+    Some(cmd_core::registry::Registry::from_reg(&text))
 }
 
 trait Banner {

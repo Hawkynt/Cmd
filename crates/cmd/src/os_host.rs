@@ -169,6 +169,17 @@ pub struct OsHost {
 }
 
 impl OsHost {
+    /// Gives a device a letter, mounting it when it is not mounted yet. It gets none when it cannot
+    /// be mounted.
+    fn assign_device(&mut self, drive: char, device: PathBuf, root: Option<PathBuf>) -> io::Result<()> {
+        let root = root.or_else(|| self.drives.mount_device(&device)).ok_or(io::ErrorKind::PermissionDenied)?;
+        self.drives.assign(drive, Some(device), Some(root));
+        match self.drives.state(drive) {
+            DriveState::Ready => Ok(()),
+            _ => Err(io::ErrorKind::PermissionDenied.into()),
+        }
+    }
+
     pub fn new(drives: DriveMap) -> Self {
         let seed = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(1);
         Self {
@@ -893,11 +904,23 @@ impl Host for OsHost {
             }
         }
         let (device, root) = found.ok_or(io::ErrorKind::NotFound)?;
-        self.drives.assign(drive, Some(device), root);
-        match self.drives.state(drive) {
-            DriveState::Ready => Ok(()),
-            _ => Err(io::ErrorKind::PermissionDenied.into()),
+        self.assign_device(drive, device, root)
+    }
+
+    fn assign_system_partition(&mut self, drive: char) -> io::Result<()> {
+        if self.drives.kind(drive).is_some() {
+            return Err(io::ErrorKind::AlreadyExists.into());
         }
+        let device = self.drives.system_partition().ok_or(io::ErrorKind::NotFound)?;
+        self.assign_device(drive, device, None)
+    }
+
+    fn remove_stale_drives(&mut self) {
+        self.drives.remove_stale();
+    }
+
+    fn set_automount(&mut self, on: bool) {
+        self.drives.set_automount(on);
     }
 
     fn newline(&self) -> &'static str {

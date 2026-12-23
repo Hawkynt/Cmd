@@ -135,27 +135,28 @@ fn io_error<H: Host>(me: &mut Interpreter<H>, io: &Io, kind: ErrorKind) -> Flow 
     fail(me, io, message)
 }
 
-/// `MOUNTVOL [X: [volume | /D | /L | /P]]` (cmd).
+/// `/N` and `/E`: for this session and, in the registry, for the later ones.
+fn switch_automount<H: Host>(me: &mut Interpreter<H>, io: &Io, on: bool) -> Flow {
+    let mut registry = super::reg::load(me);
+    crate::registry::set_automount(&mut registry, on);
+    if me.host.registry_save(&registry.to_reg()).is_err() {
+        return io_error(me, io, ErrorKind::PermissionDenied);
+    }
+    me.host.set_automount(on);
+    done(me, 0)
+}
+
+/// `MOUNTVOL [X: [volume | /D | /L | /P | /S] | /R | /N | /E]` (cmd). Anything else of one argument,
+/// or of more than two, lists the volumes (recorded).
 pub fn mountvol<H: Host>(me: &mut Interpreter<H>, rest: &str, io: &Io) -> Flow {
     let args = split_program_args(rest);
     match args.as_slice() {
-        [] => {
-            for line in MOUNTVOL_HELP.lines() {
-                me.outln(io, line);
-            }
-            for volume in me.host.volumes() {
-                me.outln(io, "");
-                me.outln(io, &format!("    {}", volume.name));
-                if volume.mount_points.is_empty() {
-                    me.outln(io, "        *** NO MOUNT POINTS ***");
-                }
-                for point in &volume.mount_points {
-                    me.outln(io, &format!("        {point}"));
-                }
-            }
-            me.outln(io, "");
+        [all] if all.eq_ignore_ascii_case("/R") => {
+            me.host.remove_stale_drives();
             done(me, 0)
         }
+        [all] if all.eq_ignore_ascii_case("/N") => switch_automount(me, io, false),
+        [all] if all.eq_ignore_ascii_case("/E") => switch_automount(me, io, true),
         [d, op] => {
             let Some(letter) = drive_arg(d) else { return io_error(me, io, ErrorKind::InvalidInput) };
             let mount_point = format!("{letter}:\\");
@@ -174,6 +175,11 @@ pub fn mountvol<H: Host>(me: &mut Interpreter<H>, rest: &str, io: &Io) -> Flow {
                     Ok(()) => done(me, 0),
                     Err(e) => io_error(me, io, e.kind()),
                 },
+                "/S" => match me.host.assign_system_partition(letter) {
+                    Ok(()) => done(me, 0),
+                    Err(e) if e.kind() == ErrorKind::AlreadyExists => fail(me, io, "The directory is not empty."),
+                    Err(e) => io_error(me, io, e.kind()),
+                },
                 _ if op.starts_with("\\\\?\\") => match me.host.assign_volume(letter, op) {
                     Ok(()) => done(me, 0),
                     Err(e) => io_error(me, io, e.kind()),
@@ -181,7 +187,23 @@ pub fn mountvol<H: Host>(me: &mut Interpreter<H>, rest: &str, io: &Io) -> Flow {
                 _ => io_error(me, io, ErrorKind::InvalidInput),
             }
         }
-        _ => io_error(me, io, ErrorKind::InvalidInput),
+        _ => {
+            for line in MOUNTVOL_HELP.lines() {
+                me.outln(io, line);
+            }
+            for volume in me.host.volumes() {
+                me.outln(io, "");
+                me.outln(io, &format!("    {}", volume.name));
+                if volume.mount_points.is_empty() {
+                    me.outln(io, "        *** NO MOUNT POINTS ***");
+                }
+                for point in &volume.mount_points {
+                    me.outln(io, &format!("        {point}"));
+                }
+            }
+            me.outln(io, "");
+            done(me, 0)
+        }
     }
 }
 

@@ -55,6 +55,12 @@ struct World {
     clock_set: Vec<LocalTime>,
     /// What `volume` reports for every drive.
     volume: Option<VolumeInfo>,
+    /// Letters in use, and those `MOUNTVOL /S` gave the EFI system partition (`None`: there is none).
+    letters: Vec<char>,
+    system_partition: Option<Vec<char>>,
+    /// What `MOUNTVOL /N` and `/E` asked for, and how often `/R` ran.
+    automount: Vec<bool>,
+    stale_removed: usize,
     /// Programs fail to start with this (`Other` as an OS error).
     spawn_error: Option<io::ErrorKind>,
     /// What the host's ping reports, and the requests it was given.
@@ -136,6 +142,20 @@ impl Host for FakeHost {
     }
     fn console_size(&self) -> Option<(u16, u16)> {
         self.0.borrow().console
+    }
+    fn assign_system_partition(&mut self, drive: char) -> io::Result<()> {
+        let mut w = self.0.borrow_mut();
+        if w.letters.contains(&drive) {
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
+        w.system_partition.as_mut().ok_or(io::ErrorKind::NotFound)?.push(drive);
+        Ok(())
+    }
+    fn remove_stale_drives(&mut self) {
+        self.0.borrow_mut().stale_removed += 1;
+    }
+    fn set_automount(&mut self, on: bool) {
+        self.0.borrow_mut().automount.push(on);
     }
     fn is_interactive(&self) -> bool {
         self.0.borrow().interactive
@@ -1800,4 +1820,37 @@ fn con_gets_unicode_whatever_code_page_chcp_selected() {
     assert_eq!(w.files["TERMINAL"].1.as_deref(), Some("Größe\n".as_bytes()));
     // A file still gets the code page: ö and ß are 0x94 and 0xE1 in 850.
     assert_eq!(w.files["C:\\WORK\\OUT.TXT"].1.as_deref(), Some(&b"Gr\x94\xe1e\n"[..]));
+}
+
+#[test]
+fn mountvol_gives_the_system_partition_a_free_letter() {
+    let host = given();
+    host.0.borrow_mut().letters = vec!['C'];
+    let mut i = interpreter(&host, Options::default());
+    i.run_line("mountvol S: /s");
+    assert_eq!((host.stderr(), i.errorlevel), ("The system cannot find the file specified.\n".into(), 1));
+    host.0.borrow_mut().system_partition = Some(Vec::new());
+    i.run_line("mountvol C: /s");
+    assert!(host.stderr().ends_with("The directory is not empty.\n"));
+    i.run_line("mountvol S: /S");
+    assert_eq!((host.stdout(), i.errorlevel), (String::new(), 0));
+    assert_eq!(host.0.borrow().system_partition, Some(vec!['S']));
+}
+
+#[test]
+fn mountvol_keeps_automounting_off_in_the_registry() {
+    let host = given();
+    let mut i = interpreter(&host, Options::default());
+    i.run_line("mountvol /n");
+    assert!(host.0.borrow().registry.as_deref().unwrap().contains("\"NoAutoMount\"=dword:00000001"));
+    i.run_line("mountvol /E");
+    assert!(host.0.borrow().registry.as_deref().unwrap().contains("\"NoAutoMount\"=dword:00000000"));
+    i.run_line("mountvol /r");
+    assert_eq!((host.stdout(), host.stderr()), (String::new(), String::new()));
+    assert_eq!((host.0.borrow().automount.clone(), host.0.borrow().stale_removed), (vec![false, true], 1));
+    i.run_line("mountvol /r extra");
+    assert_eq!((host.stderr(), i.errorlevel), ("The parameter is incorrect.\n".into(), 1));
+    i.run_line("mountvol /bogus");
+    assert!(host.stdout().starts_with("Creates, deletes, or lists a volume mount point.\n"));
+    assert_eq!(i.errorlevel, 0);
 }

@@ -4,7 +4,7 @@
 //! `JOIN` change the map for the session. Every component is matched case-insensitively when the
 //! exact spelling does not exist. On Windows the paths are native.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 
 use cmd_core::host::{DriveInfo, DriveKind, DriveState};
@@ -32,6 +32,8 @@ pub struct DriveMap {
     /// `JOIN`: a drive and the host directory it appears as.
     joins: RefCell<Vec<(char, PathBuf)>>,
     mounter: Box<dyn Mounter>,
+    /// Whether using a drive mounts its medium (`MOUNTVOL /N` and `/E`).
+    automount: Cell<bool>,
 }
 
 /// The letters of the media kinds.
@@ -87,7 +89,7 @@ impl DriveMap {
             });
         }
         drives.sort_by_key(|d| d.letter);
-        Self { drives: RefCell::new(drives), joins: RefCell::new(Vec::new()), mounter }
+        Self { drives: RefCell::new(drives), joins: RefCell::new(Vec::new()), mounter, automount: Cell::new(true) }
     }
 
     fn joined(&self, letter: char) -> bool {
@@ -121,13 +123,15 @@ impl DriveMap {
         if entry.root.as_ref().is_some_and(|r| r.is_dir()) {
             return DriveState::Ready;
         }
-        if entry.device.is_none() {
+        let automount = self.automount.get();
+        if entry.device.is_none() && automount {
             if let Some(image) = &entry.image {
                 entry.device = self.mounter.attach(image);
             }
         }
         if let Some(device) = &entry.device {
-            entry.root = self.mounter.mount_point(device).or_else(|| self.mounter.mount(device));
+            let mounted = self.mounter.mount_point(device);
+            entry.root = mounted.or_else(|| automount.then(|| self.mounter.mount(device)).flatten());
         }
         let ready = entry.root.as_ref().is_some_and(|r| r.is_dir());
         self.replace(entry);
@@ -234,6 +238,30 @@ impl DriveMap {
         drives.retain(|d| d.letter != letter);
         drives.push(Drive { letter, kind: DriveKind::Removable, root, device, image: None, pinned: true });
         drives.sort_by_key(|d| d.letter);
+    }
+
+    /// Whether using a drive mounts its medium from now on.
+    pub fn set_automount(&self, on: bool) {
+        self.automount.set(on);
+    }
+
+    /// Mounts a device somewhere, whatever [`set_automount`](Self::set_automount) says: the caller
+    /// asked for this one.
+    pub fn mount_device(&self, device: &Path) -> Option<PathBuf> {
+        self.mounter.mount_point(device).or_else(|| self.mounter.mount(device))
+    }
+
+    /// The device of the EFI system partition.
+    pub fn system_partition(&self) -> Option<PathBuf> {
+        self.mounter.system_partition()
+    }
+
+    /// Removes the letters whose medium is gone (`MOUNTVOL /R`). An image drive stays: its letter
+    /// belongs to the image file, not to the loop device it was attached to.
+    pub fn remove_stale(&self) {
+        self.drives
+            .borrow_mut()
+            .retain(|d| d.image.is_some() || d.device.as_ref().is_none_or(|device| self.mounter.present(device)));
     }
 
     /// `SUBST X: dir`: `false` when the letter is taken.
@@ -472,6 +500,15 @@ mod tests {
         media: Media,
     }
 
+    impl FakeMounter {
+        /// A stick in B: that nobody mounted, and a drive map that mounts it at `at`.
+        fn with_stick(at: &Path) -> DriveMap {
+            let media = Media { portable: Some(Medium::unmounted("/dev/sdb1")), ..Default::default() };
+            let mounter = FakeMounter { at: at.into(), mounts: Cell::new(0), media: media.clone() };
+            DriveMap::new(None, &media, None, Box::new(mounter))
+        }
+    }
+
     impl Mounter for FakeMounter {
         fn media(&self) -> Media {
             self.media.clone()
@@ -489,6 +526,41 @@ mod tests {
         fn unmount(&self, _device: &Path) -> bool {
             true
         }
+        fn present(&self, device: &Path) -> bool {
+            device != Path::new("/dev/gone")
+        }
+        fn system_partition(&self) -> Option<PathBuf> {
+            Some("/dev/sda1".into())
+        }
+    }
+
+    // Given a stick nobody mounted, when automounting is off, B: is not ready and nothing gets
+    // mounted; switched on again, the next use mounts it. A device asked for by name always mounts.
+    #[test]
+    fn automounting_can_be_switched_off() {
+        let at = scratch("automount");
+        let map = FakeMounter::with_stick(&at);
+        map.set_automount(false);
+        assert_eq!(map.state('B'), DriveState::NotReady);
+        assert_eq!(map.to_host("B:\\x"), None);
+        assert_eq!(map.mount_device(&map.system_partition().unwrap()), Some(at.clone()));
+        map.set_automount(true);
+        assert_eq!(map.state('B'), DriveState::Ready);
+        std::fs::remove_dir_all(&at).unwrap();
+    }
+
+    // Given B: on a stick that was pulled out and E: on one that is still there, only B: goes.
+    #[test]
+    fn letters_of_vanished_media_are_removed() {
+        let at = scratch("stale");
+        let map = FakeMounter::with_stick(&at);
+        map.assign('B', Some("/dev/gone".into()), Some(at.join("gone")));
+        map.assign('E', Some("/dev/sdc1".into()), Some(at.clone()));
+        map.remove_stale();
+        assert_eq!(map.kind('B'), None);
+        assert_eq!(map.kind('E'), Some(DriveKind::Removable));
+        assert_eq!(map.kind('Z'), Some(DriveKind::Fixed));
+        std::fs::remove_dir_all(&at).unwrap();
     }
 
     // Given a stick nobody mounted, when a script first uses B:, the drive mounts it and is ready;

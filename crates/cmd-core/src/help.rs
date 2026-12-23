@@ -641,11 +641,14 @@ static USAGES: &[Usage] = &[
     Usage {
         names: &["MOUNTVOL"],
         summary: "Lists, creates and removes volume mount points.",
-        syntax: &["MOUNTVOL [drive:] [/L | /D | /P]", "MOUNTVOL drive: volumename"],
+        syntax: &["MOUNTVOL [drive: [/L | /D | /P | /S]]", "MOUNTVOL drive: volumename", "MOUNTVOL /R | /N | /E"],
         entries: &[
             ("/L", "Shows the volume of the drive."),
             ("/D", "Removes the drive letter."),
             ("/P", "Removes the drive letter and unmounts the volume."),
+            ("/S", "Gives the EFI system partition the drive letter."),
+            ("/R", "Removes the letters of volumes that are gone."),
+            ("/N /E", "Media are no longer mounted when they are used, or are again."),
         ],
     },
     Usage {
