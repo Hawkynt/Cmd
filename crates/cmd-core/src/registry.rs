@@ -482,6 +482,22 @@ fn read_quoted(text: &str) -> Option<(String, usize)> {
     None
 }
 
+/// Where `MOUNTVOL /N` and `/E` keep whether media are mounted by themselves.
+const MOUNT_MANAGER: &str = "HKLM\\SYSTEM\\CurrentControlSet\\Services\\mountmgr";
+const NO_AUTOMOUNT: &str = "NoAutoMount";
+
+/// Whether using a drive mounts its medium: yes, until `MOUNTVOL /N`.
+pub fn automount(registry: &Registry) -> bool {
+    let path = KeyPath::parse(MOUNT_MANAGER).expect("a valid key");
+    !matches!(registry.key(&path).and_then(|k| k.value(NO_AUTOMOUNT)), Some(Data::Dword(n)) if *n != 0)
+}
+
+/// Keeps what [`automount`] answers from now on.
+pub fn set_automount(registry: &mut Registry, on: bool) {
+    let path = KeyPath::parse(MOUNT_MANAGER).expect("a valid key");
+    registry.create_key(&path).0.set_value(NO_AUTOMOUNT, Data::Dword(u32::from(!on)));
+}
+
 /// The variables `SETX` saved for the user, `%VAR%` in expandable ones resolved with `lookup`:
 /// what a new session starts with.
 pub fn saved_environment(registry: &Registry, lookup: impl Fn(&str) -> Option<String>) -> Vec<(String, String)> {
@@ -666,5 +682,16 @@ mod tests {
             "Windows Registry Editor Version 5.00\r\n\r\n[HKEY_CURRENT_USER\\X]\r\n\"b\"=hex:01,\\\r\n  02,03\r\n";
         let r = Registry::from_reg(text);
         assert_eq!(r.key(&path("HKCU\\X")).unwrap().value("b"), Some(&Data::Binary(vec![1, 2, 3])));
+    }
+
+    #[test]
+    fn automounting_is_on_until_it_is_switched_off() {
+        let mut r = Registry::default();
+        assert!(automount(&r));
+        set_automount(&mut r, false);
+        assert!(!automount(&r));
+        assert!(r.to_reg().contains("\\Services\\mountmgr]\r\n\"NoAutoMount\"=dword:00000001"));
+        set_automount(&mut r, true);
+        assert!(automount(&r));
     }
 }

@@ -587,6 +587,15 @@ pub trait Host {
     fn assign_volume(&mut self, _drive: char, _volume: &str) -> io::Result<()> {
         Err(io::ErrorKind::Unsupported.into())
     }
+    /// `MOUNTVOL X: /S`: gives the EFI system partition a letter, mounting it when needed.
+    /// `NotFound`: the host has none; `AlreadyExists`: the letter is taken.
+    fn assign_system_partition(&mut self, _drive: char) -> io::Result<()> {
+        Err(io::ErrorKind::NotFound.into())
+    }
+    /// `MOUNTVOL /R`: removes the letters of volumes that are no longer there.
+    fn remove_stale_drives(&mut self) {}
+    /// `MOUNTVOL /N` (false) and `/E` (true): whether using a drive mounts its medium.
+    fn set_automount(&mut self, _on: bool) {}
 
     /// Changes a file's DOS attributes.
     fn set_attributes(&mut self, _path: &str, _attributes: Attributes) -> io::Result<()> {
