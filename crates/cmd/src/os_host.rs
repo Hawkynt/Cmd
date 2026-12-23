@@ -600,6 +600,11 @@ impl Host for OsHost {
         crate::sysinfo::memory()
     }
 
+    #[cfg(unix)]
+    fn identity(&self) -> Option<cmd_core::host::Identity> {
+        Some(crate::identity::current())
+    }
+
     fn network(&self) -> Option<NetworkInfo> {
         crate::sysinfo::network()
     }

@@ -9,6 +9,8 @@ mod drives;
 mod formatting;
 #[cfg(not(windows))]
 mod glob;
+#[cfg(unix)]
+mod identity;
 mod interrupt;
 mod keys;
 // The Windows console edits lines itself.

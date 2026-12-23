@@ -61,6 +61,8 @@ struct World {
     /// What `MOUNTVOL /N` and `/E` asked for, and how often `/R` ran.
     automount: Vec<bool>,
     stale_removed: usize,
+    /// Who runs the session.
+    identity: Option<Identity>,
     /// Programs fail to start with this (`Other` as an OS error).
     spawn_error: Option<io::ErrorKind>,
     /// What the host's ping reports, and the requests it was given.
@@ -156,6 +158,9 @@ impl Host for FakeHost {
     }
     fn set_automount(&mut self, on: bool) {
         self.0.borrow_mut().automount.push(on);
+    }
+    fn identity(&self) -> Option<Identity> {
+        self.0.borrow().identity.clone()
     }
     fn is_interactive(&self) -> bool {
         self.0.borrow().interactive
@@ -1853,4 +1858,50 @@ fn mountvol_keeps_automounting_off_in_the_registry() {
     i.run_line("mountvol /bogus");
     assert!(host.stdout().starts_with("Creates, deletes, or lists a volume mount point.\n"));
     assert_eq!(i.errorlevel, 0);
+}
+
+/// What `line` prints for this user on the computer `BOX`, and its ERRORLEVEL.
+fn as_user(uid: u32, name: &str, line: &str) -> (String, i32) {
+    let host = given();
+    let groups = vec![(uid, name.to_string())];
+    host.0.borrow_mut().identity = Some(Identity { uid, user: name.into(), groups, session: 42 });
+    let env = Environment::from_pairs([("COMPUTERNAME", "BOX"), ("USERNAME", name)]);
+    let mut i = Interpreter::new(host.clone(), env, "C:\\work", Options { echo: false, ..Options::default() });
+    i.run_line(line);
+    (host.stdout() + &host.stderr(), i.errorlevel)
+}
+
+#[test]
+fn whoami_groups_tells_an_elevated_user_by_the_high_level() {
+    let test = "whoami /groups | find \"S-1-16-12288\" >nul";
+    assert_eq!(as_user(0, "root", test).1, 0);
+    assert_eq!(as_user(1000, "alice", test).1, 1);
+    assert!(as_user(1000, "alice", "whoami /groups").0.contains("S-1-16-8192"));
+}
+
+#[test]
+fn whoami_shows_the_unix_sids() {
+    let alice = |line: &str| as_user(1000, "alice", line);
+    assert_eq!(alice("whoami"), ("box\\alice\n".into(), 0));
+    assert_eq!(
+        alice("whoami /user").0,
+        "\nUSER INFORMATION\n----------------\n\nUser Name SID          \n========= =============\n\
+         box\\alice S-1-22-1-1000\n"
+    );
+    assert_eq!(alice("whoami /user /fo csv /nh").0, "\"box\\alice\",\"S-1-22-1-1000\"\n");
+    assert_eq!(alice("whoami /logonid").0, "S-1-5-5-0-42\n");
+    // One empty line parts the blocks, and /ALL ends with one.
+    assert_eq!(alice("whoami /user /priv /nh").0.matches("\n\n").count(), 1);
+    assert!(alice("whoami /all /nh").0.ends_with("Enabled\n\n"));
+}
+
+#[test]
+fn whoami_refuses_what_a_unix_account_cannot_have() {
+    let (text, code) = as_user(1000, "alice", "whoami /upn");
+    assert!(text.starts_with("ERROR: Unable to get User Principal Name (UPN) as the current logged-on user\n"));
+    assert_eq!(code, 1);
+    assert_eq!(
+        as_user(1000, "alice", "whoami /bogus"),
+        ("ERROR: Invalid argument/option - '/bogus'.\nType \"WHOAMI /?\" for usage.\n".into(), 1)
+    );
 }
