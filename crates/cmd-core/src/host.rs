@@ -347,8 +347,20 @@ pub enum LinkKind {
     Junction,
 }
 
+/// The session a process belongs to, by the name Windows gives it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SessionKind {
+    /// No user's session: a daemon.
+    #[default]
+    Services,
+    /// A login at this machine.
+    Console,
+    /// A login from another machine.
+    Remote,
+}
+
 /// One running process, as `TASKLIST` shows it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ProcessInfo {
     pub name: String,
     pub pid: u32,
@@ -356,6 +368,15 @@ pub struct ProcessInfo {
     pub memory_kib: u64,
     /// The parent's PID; 0 when unknown.
     pub parent: u32,
+    pub session_kind: SessionKind,
+    /// The session's number; 0 for [`SessionKind::Services`].
+    pub session: u32,
+    /// Whether it runs or waits as usual; not so for a stopped process or a zombie.
+    pub running: bool,
+    /// The account it runs under; `None` when unknown.
+    pub user: Option<String>,
+    /// Processor time used, in seconds.
+    pub cpu_seconds: u64,
 }
 
 /// The result of waiting for one key.
@@ -506,6 +527,10 @@ pub trait Host {
 
     /// The running processes.
     fn processes(&mut self) -> Vec<ProcessInfo> {
+        Vec::new()
+    }
+    /// The file names of the shared libraries a process has loaded (`TASKLIST /M`).
+    fn process_modules(&mut self, _pid: u32) -> Vec<String> {
         Vec::new()
     }
 

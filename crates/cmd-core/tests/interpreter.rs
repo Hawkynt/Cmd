@@ -21,6 +21,8 @@ struct World {
     keys: Vec<Key>,
     links: Vec<(String, String, LinkKind)>,
     processes: Vec<ProcessInfo>,
+    /// PID → the names of its loaded modules.
+    modules: Vec<(u32, Vec<String>)>,
     /// Drives that exist but hold no reachable medium.
     not_ready: Vec<char>,
     /// Lines the console answers with.
@@ -283,6 +285,9 @@ impl Host for FakeHost {
     }
     fn processes(&mut self) -> Vec<ProcessInfo> {
         self.0.borrow().processes.clone()
+    }
+    fn process_modules(&mut self, pid: u32) -> Vec<String> {
+        self.0.borrow().modules.iter().find(|(p, _)| *p == pid).map(|(_, m)| m.clone()).unwrap_or_default()
     }
     fn now(&self) -> LocalTime {
         LocalTime { year: 2026, month: 12, day: 6, hour: 9, minute: 5, second: 7, centisecond: 42, weekday: 0 }
@@ -922,14 +927,136 @@ fn mklink_creates_each_kind_of_link() {
     );
 }
 
+fn on_console(session: u32) -> ProcessInfo {
+    ProcessInfo { session_kind: SessionKind::Console, session, running: true, ..ProcessInfo::default() }
+}
+
+/// A daemon, a shell of alice's at the console and one of a remote login.
+fn three_sessions() -> Vec<ProcessInfo> {
+    let named = |name: &str, pid, memory_kib, user: &str, cpu_seconds, base| ProcessInfo {
+        name: name.into(),
+        pid,
+        memory_kib,
+        user: Some(user.into()),
+        cpu_seconds,
+        ..base
+    };
+    let remote = ProcessInfo { session_kind: SessionKind::Remote, ..on_console(4800) };
+    vec![
+        named("sshd", 10, 8_000, "root", 0, ProcessInfo { running: true, ..ProcessInfo::default() }),
+        named("bash", 42, 100_001, "alice", 1, on_console(4711)),
+        named("vim", 50, 100_000, "bob", 3_661, ProcessInfo { running: false, ..remote }),
+    ]
+}
+
+// TASKLIST tells services, console and remote sessions apart, filters by them, and shows /V's columns.
+#[test]
+fn tasklist_shows_sessions_and_verbose_columns() {
+    let host = given();
+    host.0.borrow_mut().processes = three_sessions();
+    let mut cmd = interpreter(&host, Options::default());
+    cmd.run_line("set COMPUTERNAME=box");
+    let mut run = |line: &str| {
+        cmd.run_line(line);
+        std::mem::take(&mut host.0.borrow_mut().stdout)
+    };
+    let text = |bytes: Vec<u8>| String::from_utf8(bytes).unwrap();
+    assert_eq!(
+        text(run("tasklist /nh")),
+        concat!(
+            "\n",
+            "sshd                            10 Services                   0      8,000 K\n",
+            "bash                            42 Console                 4711    100,001 K\n",
+            "vim                             50 RDP-Tcp#4800            4800    100,000 K\n",
+        )
+    );
+    assert_eq!(
+        text(run("tasklist /fi \"sessionname eq services\" /nh /fo csv")),
+        "\"sshd\",\"10\",\"Services\",\"0\",\"8,000 K\"\n"
+    );
+    assert_eq!(
+        text(run("tasklist /fi \"memusage gt 100000\" /nh /fo csv")),
+        "\"bash\",\"42\",\"Console\",\"4711\",\"100,001 K\"\n"
+    );
+    assert_eq!(
+        text(run("tasklist /v /fo csv /nh /fi \"imagename eq bash\"")),
+        "\"bash\",\"42\",\"Console\",\"4711\",\"100,001 K\",\"Running\",\"box\\alice\",\"0:00:01\",\"N/A\"\n"
+    );
+    assert_eq!(
+        text(run("tasklist /v /fo list /fi \"username eq box\\bob\"")),
+        concat!(
+            "\n",
+            "Image Name:   vim\n",
+            "PID:          50\n",
+            "Session Name: RDP-Tcp#4800\n",
+            "Session#:     4800\n",
+            "Mem Usage:    100,000 K\n",
+            "Status:       Unknown\n",
+            "User Name:    box\\bob\n",
+            "CPU Time:     1:01:01\n",
+            "Window Title: N/A\n",
+        )
+    );
+    let verbose = text(run("tasklist /v /fi \"pid eq 42\""));
+    let widths: Vec<usize> = verbose.lines().map(|l| l.chars().count()).collect();
+    assert_eq!(widths, [0, 229, 229, 229]);
+}
+
+// /M lists the loaded modules, /SVC knows no services, and wrong options say what tasklist.exe says.
+#[test]
+fn tasklist_modules_services_and_errors() {
+    let host = given();
+    host.0.borrow_mut().processes = three_sessions();
+    host.0.borrow_mut().modules = vec![(42, vec!["libc.so.6".into(), "ld.so".into()]), (50, vec!["ld.so".into()])];
+    let mut cmd = interpreter(&host, Options::default());
+    cmd.run_line("tasklist /m /nh");
+    cmd.run_line("tasklist /m libc* /fo csv");
+    cmd.run_line("tasklist /m /fo list /fi \"modules eq libc.so.6\"");
+    cmd.run_line("tasklist /svc /fo csv /nh /fi \"pid eq 10\"");
+    cmd.run_line("tasklist /apps");
+    cmd.run_line("tasklist /m nosuch.so");
+    let pad = |line: &str| format!("{line:<79}\n");
+    assert_eq!(
+        host.stdout(),
+        [
+            "\n",
+            &pad("sshd                            10 N/A"),
+            &pad("bash                            42 libc.so.6, ld.so"),
+            &pad("vim                             50 ld.so"),
+            "\"Image Name\",\"PID\",\"Modules\"\n\"bash\",\"42\",\"libc.so.6\"\n",
+            "\nImage Name:   bash\nPID:          42\nModules:      libc.so.6\n              ld.so\n",
+            "\"sshd\",\"10\",\"N/A\"\n",
+            "INFO: No tasks are running which match the specified criteria.\n",
+            "INFO: No tasks are running which match the specified criteria.\n",
+        ]
+        .concat()
+    );
+    let syntax = "ERROR: Invalid syntax. ";
+    for (line, error) in [
+        ("tasklist /m /v", format!("{syntax}/V, /M and /SVC options cannot be used together.")),
+        ("tasklist /fi", format!("{syntax}Value expected for '/fi'.")),
+        ("tasklist /fo xml", format!("{syntax}'xml' value is not allowed for '/fo' option.")),
+        ("tasklist /fo list /nh", format!("{syntax}/NH option is allowed only for \"TABLE\" and \"CSV\" formats.")),
+        ("tasklist /nh /nh", format!("{syntax}'/nh' option is not allowed more than '1' time(s).")),
+        ("tasklist bogus", "ERROR: Invalid argument/option - 'bogus'.".to_string()),
+    ] {
+        host.0.borrow_mut().stderr.clear();
+        cmd.run_line(line);
+        assert_eq!(host.stderr(), format!("{error}\nType \"TASKLIST /?\" for usage.\n"), "{line}");
+    }
+    host.0.borrow_mut().stderr.clear();
+    cmd.run_line("tasklist /fi \"status eq bogus\" & echo %errorlevel%");
+    assert_eq!(host.stderr(), "ERROR: The search filter cannot be recognized.\n");
+}
+
 // TASKLIST shows the host's processes, filters by image name with or without `.exe`, and
 // formats them as a table, a list or CSV.
 #[test]
 fn tasklist_filters_and_formats_the_host_processes() {
     let host = given();
     host.0.borrow_mut().processes = vec![
-        ProcessInfo { name: "bash".into(), pid: 7, memory_kib: 4096, parent: 1 },
-        ProcessInfo { name: "cmd".into(), pid: 42, memory_kib: 12345, parent: 7 },
+        ProcessInfo { name: "bash".into(), pid: 7, memory_kib: 4096, parent: 1, ..on_console(1) },
+        ProcessInfo { name: "cmd".into(), pid: 42, memory_kib: 12345, parent: 7, ..on_console(1) },
     ];
     let mut cmd = interpreter(&host, Options::default());
     cmd.run_line("tasklist /fi \"imagename eq cmd.exe\"");
@@ -1080,8 +1207,8 @@ fn dos_tools_belong_to_command_com() {
 fn taskkill_ends_processes_by_number_and_name() {
     let host = given();
     host.0.borrow_mut().processes = vec![
-        ProcessInfo { name: "notepad".into(), pid: 41, memory_kib: 1, parent: 1 },
-        ProcessInfo { name: "child".into(), pid: 42, memory_kib: 1, parent: 41 },
+        ProcessInfo { name: "notepad".into(), pid: 41, memory_kib: 1, parent: 1, ..ProcessInfo::default() },
+        ProcessInfo { name: "child".into(), pid: 42, memory_kib: 1, parent: 41, ..ProcessInfo::default() },
     ];
     let mut i = interpreter(&host, Options::default());
     i.run_line("taskkill /pid 42");

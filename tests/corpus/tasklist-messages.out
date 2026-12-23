@@ -1,0 +1,90 @@
+-- /bogus
+ERROR: Invalid argument/option - '/bogus'.
+Type "TASKLIST /?" for usage.
+1
+-- bogus
+ERROR: Invalid argument/option - 'bogus'.
+Type "TASKLIST /?" for usage.
+1
+-- /fi
+ERROR: Invalid syntax. Value expected for '/fi'.
+Type "TASKLIST /?" for usage.
+1
+-- /fo
+ERROR: Invalid syntax. Value expected for '/fo'.
+Type "TASKLIST /?" for usage.
+1
+-- /fo xml
+ERROR: Invalid syntax. 'xml' value is not allowed for '/fo' option.
+Type "TASKLIST /?" for usage.
+1
+-- /fo list /nh
+ERROR: Invalid syntax. /NH option is allowed only for "TABLE" and "CSV" formats.
+Type "TASKLIST /?" for usage.
+1
+-- /nh /nh
+ERROR: Invalid syntax. '/nh' option is not allowed more than '1' time(s).
+Type "TASKLIST /?" for usage.
+1
+-- /m /v
+ERROR: Invalid syntax. /V, /M and /SVC options cannot be used together.
+Type "TASKLIST /?" for usage.
+1
+-- /svc /v
+ERROR: Invalid syntax. /V, /M and /SVC options cannot be used together.
+Type "TASKLIST /?" for usage.
+1
+-- /fi "imagename"
+ERROR: The search filter cannot be recognized.
+1
+-- /fi "imagename gt cmd"
+ERROR: The search filter cannot be recognized.
+1
+-- /fi "bogus eq 1"
+ERROR: The search filter cannot be recognized.
+1
+-- /fi "pid eq x"
+ERROR: The search filter cannot be recognized.
+1
+-- /fi "cputime gt 10"
+ERROR: The search filter cannot be recognized.
+1
+-- /fi "cputime gt 00:99:00"
+ERROR: The search filter cannot be recognized.
+1
+-- /fi "status eq bogus"
+ERROR: The search filter cannot be recognized.
+1
+-- /fi "status gt running"
+ERROR: The search filter cannot be recognized.
+1
+-- /fi "memusage gt 999999999"
+INFO: No tasks are running which match the specified criteria.
+0
+-- /fi "imagename eq nosuch.exe" /fo csv
+INFO: No tasks are running which match the specified criteria.
+0
+-- /fi "windowtitle eq N/A"
+INFO: No tasks are running which match the specified criteria.
+0
+-- /m nosuch.dll
+INFO: No tasks are running which match the specified criteria.
+0
+-- /svc /fi "imagename eq nosuch.exe"
+INFO: No tasks are running which match the specified criteria.
+0
+-- /v /fo list /fi "username eq nosuch"
+INFO: No tasks are running which match the specified criteria.
+0
+-- /fi "session eq x"
+ERROR: The search filter cannot be recognized.
+1
+-- /fi "modules eq nope.dll"
+INFO: No tasks are running which match the specified criteria.
+0
+-- /fi "services eq nosuch"
+INFO: No tasks are running which match the specified criteria.
+0
+-- /fi "sessionname eq nosuch"
+INFO: No tasks are running which match the specified criteria.
+0

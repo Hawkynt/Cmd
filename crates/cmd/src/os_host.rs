@@ -518,6 +518,10 @@ impl Host for OsHost {
         crate::processes::list()
     }
 
+    fn process_modules(&mut self, pid: u32) -> Vec<String> {
+        crate::processes::modules(pid)
+    }
+
     fn take_interrupt(&mut self) -> bool {
         crate::interrupt::take()
     }

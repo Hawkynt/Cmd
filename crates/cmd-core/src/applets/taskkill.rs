@@ -114,7 +114,7 @@ mod tests {
 
     #[test]
     fn a_tree_ends_the_children_first() {
-        let p = |pid, parent| ProcessInfo { name: "x".into(), pid, memory_kib: 0, parent };
+        let p = |pid, parent| ProcessInfo { name: "x".into(), pid, parent, ..ProcessInfo::default() };
         let all = [p(1, 0), p(2, 1), p(3, 2), p(4, 1), p(5, 9)];
         assert_eq!(with_children(1, &all), vec![(3, Some(2)), (2, Some(1)), (4, Some(1)), (1, None)]);
     }
