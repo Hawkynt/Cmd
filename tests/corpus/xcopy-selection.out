@@ -1,0 +1,103 @@
+--- /D
+src\a.txt
+src\b.tmp
+2 File(s) copied
+0 File(s) copied
+el=0
+src\a.txt
+src\sub\c.txt
+2 File(s)
+src\a.txt
+src\sub\c.txt
+2 File(s) copied
+newer
+--- /D:date
+src\a.txt
+src\b.tmp
+2 File(s)
+0 File(s)
+el=0
+Invalid parameter - /d:02-30-2000
+el=4
+Invalid parameter - /d:01.01.2000
+Invalid switch - /d:
+--- /U
+1 File(s) copied
+a.txt
+--- /A /M
+src\a.txt
+1 File(s) copied
+src\a.txt
+1 File(s)
+src\a.txt
+1 File(s) copied
+0 File(s) copied
+el=0
+0 File(s) copied
+--- /EXCLUDE
+src\a.txt
+1 File(s) copied
+no de\sub
+de\empty
+src\a.txt
+1 File(s) copied
+src\a.txt
+src\b.tmp
+2 File(s) copied
+Can't read file: nofile.lst
+
+0 File(s) copied
+el=4
+--- read-only
+src\a.txt
+Access denied
+el=4
+src\a.txt
+Access denied
+src\b.tmp
+1 File(s) copied
+el=0
+src\a.txt
+src\b.tmp
+2 File(s) copied
+2 File(s) copied
+writable
+2 File(s) copied
+read-only
+--- questions
+Press any key when ready to begin copying file(s)
+src\a.txt
+src\b.tmp
+2 File(s) copied
+src\a.txt (Y/N)? y
+1 File(s) copied
+src\a.txt (Y/N)? n
+0 File(s) copied
+--- errors
+Invalid switch - /z
+el=4
+Invalid switch - /q:x
+Invalid parameter - /e
+0 File(s) copied
+Invalid number of parameters
+0 File(s) copied
+Invalid number of parameters
+el=4
+File not found - *.zip
+0 File(s) copied
+el=0
+src\a.txt
+File cannot be copied onto itself
+0 File(s) copied
+el=4
+Cannot perform a cyclic copy
+0 File(s) copied
+el=4
+el=0
+dt\sub only
+dt\empty
+File not found - *.txt
+0 File(s) copied
+el=4
+0 File(s) copied
+el=0
