@@ -1,0 +1,63 @@
+--- /R
+T\a.txt
+T\z.txt
+T\aaa\a.txt
+T\sub\a.txt
+T\sub\b.txt
+T\sub\deep\a.txt
+el=0
+T\a.txt
+T\aaa\a.txt
+T\sub\a.txt
+T\sub\b.txt
+T\sub\deep\a.txt
+el=0
+T\run.bat
+T\sub\run.cmd
+el=0
+T\noext
+el=0
+T\a.txt
+T\aaa\a.txt
+T\sub\a.txt
+T\sub\deep\a.txt
+INFO: Could not find "*.none".
+el=0
+INFO: Could not find files for the given pattern(s).
+el=1
+ERROR: The system cannot find the file specified.
+el=2
+ERROR: Invalid directory specified.
+el=2
+--- /Q /F
+el=0
+el=1
+"T\sub\b.txt"
+el=0
+--- places
+T\run.bat
+T\sub\run.cmd
+el=0
+ERROR: Environment variable "NOPE" is not found.
+INFO: Could not find files for the given pattern(s).
+el=1
+T\sub\a.txt
+T\sub\b.txt
+el=0
+ERROR: Invalid pattern is specified in "path:pattern".
+el=2
+--- errors
+ERROR: Invalid syntax. Value expected for '/r'.
+Type "WHERE /?" for usage.
+el=2
+ERROR: Invalid syntax. Default argument is missing.
+Type "WHERE /?" for usage.
+el=2
+ERROR: "$env:pattern" cannot be used with /R.
+el=2
+ERROR: Invalid argument or option - '/z'.
+Type "WHERE /?" for usage help.
+el=2
+ERROR: Invalid syntax. '/f' option is not allowed more than '1' time(s).
+Type "WHERE /?" for usage.
+el=2
