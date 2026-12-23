@@ -539,7 +539,8 @@ static USAGES: &[Usage] = &[
         names: &["FINDSTR"],
         summary: "Finds strings or regular expressions in files or in its input.",
         syntax: &[
-            "FINDSTR [/B] [/E] [/L | /R] [/I] [/X] [/V] [/N] [/M] [/C:string] [strings] [[drive:][path]filename[ ...]]",
+            "FINDSTR [/B] [/E] [/L | /R] [/S] [/I] [/X] [/V] [/N] [/M] [/F:file] [/G:file] [/C:string] [strings]",
+            "        [[drive:][path]filename[ ...]]",
         ],
         entries: &[
             ("/B /E", "Matches at the beginning or end of a line."),
@@ -549,6 +550,9 @@ static USAGES: &[Usage] = &[
             ("/V", "Shows the lines that do not match."),
             ("/N", "Shows line numbers."),
             ("/M", "Shows only the names of matching files."),
+            ("/S", "Searches the folders below too."),
+            ("/F:file", "Reads the names of the files to search from a file (/: the input)."),
+            ("/G:file", "Reads the search strings from a file, one a line (/: the input)."),
             ("/C:string", "Searches for the string as it stands, spaces included."),
             (
                 "regular expressions",
